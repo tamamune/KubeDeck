@@ -1,0 +1,418 @@
+import { ExtensionSettings } from '../shared/types';
+import {
+  createSupplementShortCard,
+  extractShortsFromInitialData,
+  getShortVideoId,
+  moveNativeShortsToFill,
+  resetShortsInitialDataCache,
+  restoreExcessMovedShorts,
+  restoreMovedShorts,
+} from './shortsSupplement';
+
+/**
+ * 要素の style.order を必要な場合のみ更新する
+ */
+function setOrderIfChanged(el: HTMLElement, value: string): void {
+  if (el.style.order !== value) {
+    el.style.order = value;
+  }
+}
+
+/**
+ * 通常動画とショート棚等のセクションの並び順（CSS order）を調整し、
+ * 指定列数で1行目が途切れないように詰める
+ */
+function rebalanceGridOrder(gridColumns: number): void {
+  const contentsList = document.querySelectorAll<HTMLElement>(
+    'ytd-rich-grid-renderer > #contents.ytd-rich-grid-renderer',
+  );
+
+  contentsList.forEach((contents) => {
+    const children = Array.from(contents.children) as HTMLElement[];
+    if (gridColumns <= 0) {
+      for (const child of children) {
+        setOrderIfChanged(child, '');
+      }
+      return;
+    }
+
+    const videos: HTMLElement[] = [];
+    const sections: Array<{ el: HTMLElement; targetVideoOffset: number }> = [];
+    const continuations: HTMLElement[] = [];
+    const others: HTMLElement[] = [];
+
+    for (const child of children) {
+      const tag = child.tagName.toLowerCase();
+      if (tag === 'ytd-rich-item-renderer') {
+        videos.push(child);
+      } else if (tag === 'ytd-rich-section-renderer') {
+        const aligned = Math.ceil(videos.length / gridColumns) * gridColumns;
+        sections.push({ el: child, targetVideoOffset: aligned });
+      } else if (tag === 'ytd-continuation-item-renderer') {
+        continuations.push(child);
+      } else {
+        others.push(child);
+      }
+    }
+
+    if (videos.length === 0) {
+      return;
+    }
+
+    let orderCounter = 1;
+    let sectionIdx = 0;
+
+    for (let i = 0; i < videos.length; i++) {
+      while (
+        sectionIdx < sections.length &&
+        sections[sectionIdx].targetVideoOffset <= i
+      ) {
+        setOrderIfChanged(sections[sectionIdx].el, String(orderCounter++));
+        sectionIdx++;
+      }
+      setOrderIfChanged(videos[i], String(orderCounter++));
+    }
+
+    while (sectionIdx < sections.length) {
+      setOrderIfChanged(sections[sectionIdx].el, String(orderCounter++));
+      sectionIdx++;
+    }
+
+    for (const other of others) {
+      setOrderIfChanged(other, String(orderCounter++));
+    }
+
+    for (const cont of continuations) {
+      setOrderIfChanged(cont, '999999');
+    }
+  });
+}
+
+interface ShortsShelfInfo {
+  section: HTMLElement;
+  shelf: HTMLElement;
+  container: HTMLElement;
+  items: HTMLElement[];
+  isExpanded: boolean;
+  inSearch: boolean;
+}
+
+/**
+ * 要素内のユニークな /shorts/<id> 動画リンク数を数える
+ */
+function countUniqueShortIds(el: Element): number {
+  const ids = new Set<string>();
+  el.querySelectorAll<HTMLAnchorElement>('a[href*="/shorts/"]').forEach((a) => {
+    const match = a.getAttribute('href')?.match(/\/shorts\/([A-Za-z0-9_-]+)/);
+    if (match?.[1]) {
+      ids.add(match[1]);
+    }
+  });
+  return ids.size;
+}
+
+/**
+ * ボトムアップ方式でページ内のすべてのショート棚コンテナとアイテムを自動検出する
+ */
+function collectShortsShelves(): ShortsShelfInfo[] {
+  const candidates = new Set<HTMLElement>();
+
+  document
+    .querySelectorAll<HTMLAnchorElement>('a[href*="/shorts/"]')
+    .forEach((link) => {
+      // 検索結果の個別動画カード（ytd-video-renderer）や左メニュー等は除外
+      if (
+        link.closest(
+          'ytd-video-renderer, ytd-mini-guide-renderer, ytd-guide-renderer, #ytc-custom-page',
+        )
+      ) {
+        return;
+      }
+
+      let cur: HTMLElement | null = link.parentElement;
+      while (cur && cur !== document.body) {
+        if (countUniqueShortIds(cur) >= 2) {
+          candidates.add(cur);
+          break;
+        }
+        cur = cur.parentElement;
+      }
+    });
+
+  // 他の候補コンテナを内包する外側のコンテナは除外し、最も内側のコンテナのみ残す
+  const innerContainers = Array.from(candidates).filter((c) => {
+    for (const other of candidates) {
+      if (other !== c && c.contains(other)) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const results: ShortsShelfInfo[] = [];
+
+  for (const container of innerContainers) {
+    const items = Array.from(container.children).filter(
+      (el): el is HTMLElement =>
+        el instanceof HTMLElement &&
+        !el.classList.contains('ytc-supplement-short') &&
+        el.dataset.ytcMovedShort !== 'true' &&
+        el.querySelector('a[href*="/shorts/"]') !== null,
+    );
+    if (items.length < 2) continue;
+
+    const section =
+      container.closest<HTMLElement>(
+        'ytd-rich-section-renderer, ytd-reel-shelf-renderer, ytd-shelf-renderer, grid-shelf-view-model',
+      ) ??
+      container.parentElement ??
+      container;
+    const shelf =
+      section.querySelector<HTMLElement>('ytd-rich-shelf-renderer, grid-shelf-view-model') ??
+      section;
+    const inSearch = section.closest('ytd-search') !== null;
+
+    const hasShowLessBtn =
+      section.querySelector(
+        'button[aria-label*="一部を表示"], button[aria-label*="Show less"], button[aria-label*="折りたたむ"]',
+      ) !== null;
+    const hasShowMoreBtn =
+      section.querySelector(
+        'button[aria-label*="もっと見る"], button[aria-label*="すべて表示"], button[aria-label*="Show more"]',
+      ) !== null;
+
+    const isExpanded =
+      shelf.hasAttribute('is-expanded') ||
+      section.hasAttribute('is-expanded') ||
+      hasShowLessBtn ||
+      (inSearch && items.length > 5 && !hasShowMoreBtn);
+
+    results.push({
+      section,
+      shelf,
+      container,
+      items,
+      isExpanded,
+      inSearch,
+    });
+  }
+
+  return results;
+}
+
+/**
+ * ショート棚の列数と表示個数を適用する
+ */
+function applyShortsShelfLayout(shortsColumns: number): void {
+  const root = document.documentElement;
+  const shelves = collectShortsShelves();
+
+  if (shortsColumns > 0) {
+    root.dataset.ytcCustomShortsGrid = 'true';
+    root.style.setProperty('--ytc-shorts-columns', String(shortsColumns));
+    document.querySelectorAll<HTMLElement>('ytd-rich-grid-renderer').forEach((grid) => {
+      grid.style.setProperty('--ytd-rich-grid-slim-items-per-row', String(shortsColumns));
+    });
+
+    shelves.forEach(({ section, shelf, container, items, isExpanded, inSearch }, shelfIndex) => {
+      if (section.dataset.ytcEmptyDonorShelf === 'true') {
+        return;
+      }
+
+      if (shelf.dataset.ytcShortsShelf !== 'true') {
+        shelf.dataset.ytcShortsShelf = 'true';
+      }
+      if (container.dataset.ytcShortsContainer !== 'true') {
+        container.dataset.ytcShortsContainer = 'true';
+      }
+      const hlist = container.closest<HTMLElement>('yt-horizontal-list-renderer');
+      if (hlist && hlist.dataset.ytcShortsHlist !== 'true') {
+        hlist.dataset.ytcShortsHlist = 'true';
+      }
+
+      container.style.setProperty('--ytc-shorts-columns', String(shortsColumns));
+      shelf.style.setProperty('--ytd-rich-grid-items-per-row', String(shortsColumns));
+      shelf.style.setProperty('--ytd-rich-grid-slim-items-per-row', String(shortsColumns));
+
+      // 純正1枚目の画像比率を計測して補完カードの縦横比を完全一致させる
+      const firstImg = items[0]?.querySelector<HTMLImageElement>('img');
+      if (firstImg) {
+        const rect = firstImg.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          container.style.setProperty(
+            '--ytc-short-aspect',
+            `${rect.width.toFixed(2)} / ${rect.height.toFixed(2)}`,
+          );
+        }
+      }
+
+      // ホーム画面のみ、6個目以降を表示したいのにDOM上にアイテムが足りない場合は展開ボタンを1回押す
+      if (!inSearch && items.length < shortsColumns && section.dataset.ytcAutoExpanded !== 'true') {
+        const expandBtn = section.querySelector<HTMLButtonElement>(
+          [
+            '#show-more-button button',
+            'ytd-button-renderer#more-button button',
+            'button[aria-label*="もっと見る"]',
+            'button[aria-label*="すべて表示"]',
+            'button[aria-label*="Show more"]',
+            'button[aria-label*="View all"]',
+          ].join(', '),
+        );
+        if (expandBtn) {
+          section.dataset.ytcAutoExpanded = 'true';
+          expandBtn.click();
+        }
+      }
+
+      items.forEach((item, index) => {
+        const shouldShow = isExpanded || index < shortsColumns;
+        if (shouldShow) {
+          if (item.hasAttribute('hidden')) {
+            item.dataset.ytcHadHidden = 'true';
+            item.removeAttribute('hidden');
+          }
+          if (item.dataset.ytcShortsShow !== 'true') {
+            item.dataset.ytcShortsShow = 'true';
+          }
+          if (item.dataset.ytcShortsHide !== undefined) {
+            delete item.dataset.ytcShortsHide;
+          }
+        } else {
+          if (item.dataset.ytcShortsHide !== 'true') {
+            item.dataset.ytcShortsHide = 'true';
+          }
+          if (item.dataset.ytcShortsShow !== undefined) {
+            delete item.dataset.ytcShortsShow;
+          }
+        }
+      });
+
+      // 検索結果内では他棚からの移植や補完を行わず、そのままのアイテムを指定列数グリッドで表示する
+      if (inSearch) {
+        return;
+      }
+
+      // ホーム画面：不足分を「後ろのショート棚からの純正移植」→「ytInitialData補完」の順で埋める
+      const totalNeeded = isExpanded ? 0 : Math.max(0, shortsColumns - items.length);
+      restoreExcessMovedShorts(container, totalNeeded);
+
+      const currentMoved = Array.from(
+        container.querySelectorAll<HTMLElement>(':scope > [data-ytc-moved-short="true"]'),
+      );
+      const usedIds = new Set<string>();
+      [...items, ...currentMoved].forEach((item) => {
+        const vid = getShortVideoId(item);
+        if (vid) usedIds.add(vid);
+      });
+
+      const stillNeeded = Math.max(0, totalNeeded - currentMoved.length);
+      if (stillNeeded > 0) {
+        const donorShelves = shelves
+          .slice(shelfIndex + 1)
+          .filter((s) => !s.inSearch && s.section.dataset.ytcEmptyDonorShelf !== 'true');
+        moveNativeShortsToFill(container, donorShelves, stillNeeded, usedIds);
+      }
+
+      const afterMovedCount = container.querySelectorAll(
+        ':scope > [data-ytc-moved-short="true"]',
+      ).length;
+      const remainingNeeded = Math.max(0, totalNeeded - afterMovedCount);
+      const existingSupplements = Array.from(
+        container.querySelectorAll<HTMLElement>(':scope > .ytc-supplement-short'),
+      );
+
+      if (existingSupplements.length !== remainingNeeded) {
+        existingSupplements.forEach((el) => el.remove());
+
+        if (remainingNeeded > 0) {
+          const candidates = extractShortsFromInitialData();
+          let added = 0;
+          for (const candidate of candidates) {
+            if (added >= remainingNeeded) break;
+            if (usedIds.has(candidate.videoId)) continue;
+            usedIds.add(candidate.videoId);
+            container.appendChild(createSupplementShortCard(candidate));
+            added++;
+          }
+        }
+      }
+    });
+  } else {
+    restoreMovedShorts();
+    document.querySelectorAll('.ytc-supplement-short').forEach((el) => el.remove());
+    delete root.dataset.ytcCustomShortsGrid;
+    root.style.removeProperty('--ytc-shorts-columns');
+    document.querySelectorAll<HTMLElement>('ytd-rich-grid-renderer').forEach((grid) => {
+      grid.style.removeProperty('--ytd-rich-grid-slim-items-per-row');
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-ytc-shorts-shelf]').forEach((shelf) => {
+      delete shelf.dataset.ytcShortsShelf;
+      shelf.style.removeProperty('--ytd-rich-grid-items-per-row');
+      shelf.style.removeProperty('--ytd-rich-grid-slim-items-per-row');
+    });
+    document.querySelectorAll<HTMLElement>('[data-ytc-auto-expanded]').forEach((section) => {
+      delete section.dataset.ytcAutoExpanded;
+    });
+    document
+      .querySelectorAll<HTMLElement>('[data-ytc-shorts-hlist]')
+      .forEach((hlist) => {
+        delete hlist.dataset.ytcShortsHlist;
+      });
+    document
+      .querySelectorAll<HTMLElement>('[data-ytc-shorts-container]')
+      .forEach((container) => {
+        delete container.dataset.ytcShortsContainer;
+        container.style.removeProperty('--ytc-shorts-columns');
+      });
+    document
+      .querySelectorAll<HTMLElement>(
+        '[data-ytc-shorts-show], [data-ytc-shorts-hide], [data-ytc-had-hidden]',
+      )
+      .forEach((item) => {
+        delete item.dataset.ytcShortsShow;
+        delete item.dataset.ytcShortsHide;
+        if (item.dataset.ytcHadHidden === 'true') {
+          item.setAttribute('hidden', '');
+          delete item.dataset.ytcHadHidden;
+        }
+      });
+  }
+}
+
+/**
+ * 動画・ショートの列数設定をページに適用する
+ */
+export function applyLayoutSettings(settings: ExtensionSettings): void {
+  const root = document.documentElement;
+
+  // 検索結果の列数は指定値（0=標準時は4列）に連動させる
+  root.style.setProperty(
+    '--ytc-search-columns',
+    String(settings.gridColumns > 0 ? settings.gridColumns : 4),
+  );
+
+  if (settings.gridColumns > 0) {
+    root.dataset.ytcCustomGrid = 'true';
+    root.style.setProperty('--ytc-grid-columns', String(settings.gridColumns));
+    document.querySelectorAll<HTMLElement>('ytd-rich-grid-renderer').forEach((grid) => {
+      grid.style.setProperty('--ytd-rich-grid-items-per-row', String(settings.gridColumns));
+    });
+  } else {
+    delete root.dataset.ytcCustomGrid;
+    root.style.removeProperty('--ytc-grid-columns');
+    document.querySelectorAll<HTMLElement>('ytd-rich-grid-renderer').forEach((grid) => {
+      grid.style.removeProperty('--ytd-rich-grid-items-per-row');
+    });
+  }
+  rebalanceGridOrder(settings.gridColumns);
+
+  applyShortsShelfLayout(settings.shortsColumns);
+}
+
+/**
+ * ページ遷移時にショートキャッシュをリセットする
+ */
+export function resetLayoutNavigationState(): void {
+  resetShortsInitialDataCache();
+}

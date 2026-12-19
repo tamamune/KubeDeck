@@ -1,0 +1,401 @@
+/* ============================================================
+ * YouTube Customizer - 動画・ショート列数調整用スタイル
+ * ============================================================ */
+
+/* --- 1. 通常動画グリッド列数 --- */
+
+html[data-ytc-custom-grid='true'] ytd-rich-grid-renderer {
+  --ytd-rich-grid-items-per-row: var(--ytc-grid-columns, 4) !important;
+}
+
+html[data-ytc-custom-grid='true'] ytd-rich-grid-renderer > #contents.ytd-rich-grid-renderer {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  --ytd-rich-grid-items-per-row: var(--ytc-grid-columns, 4) !important;
+}
+
+html[data-ytc-custom-grid='true'] ytd-rich-grid-renderer ytd-rich-grid-row,
+html[data-ytc-custom-grid='true'] ytd-rich-grid-renderer ytd-rich-grid-row > #contents.ytd-rich-grid-row {
+  display: contents !important;
+}
+
+html[data-ytc-custom-grid='true'] ytd-rich-grid-renderer ytd-rich-section-renderer {
+  width: 100% !important;
+  flex: 0 0 100% !important;
+}
+
+html[data-ytc-custom-grid='true'] ytd-rich-grid-renderer ytd-rich-item-renderer:not([is-slim-media]) {
+  --ytd-rich-grid-items-per-row: var(--ytc-grid-columns, 4) !important;
+  width: calc(100% / var(--ytc-grid-columns, 4) - 16px - 0.01px) !important;
+  margin-left: 8px !important;
+  margin-right: 8px !important;
+  flex: 0 0 auto !important;
+}
+
+/* --- 2. ショート動画グリッド列数＆補完カード --- */
+
+html[data-ytc-custom-shorts-grid='true'] ytd-rich-grid-renderer {
+  --ytd-rich-grid-slim-items-per-row: var(--ytc-shorts-columns, 6) !important;
+}
+
+html[data-ytc-custom-shorts-grid='true'] [data-ytc-shorts-shelf='true'] {
+  --ytd-rich-grid-items-per-row: var(--ytc-shorts-columns, 6) !important;
+  --ytd-rich-grid-slim-items-per-row: var(--ytc-shorts-columns, 6) !important;
+}
+
+html[data-ytc-custom-shorts-grid='true'] [data-ytc-shorts-container='true'] {
+  display: grid !important;
+  grid-template-columns: repeat(var(--ytc-shorts-columns, 6), minmax(0, 1fr)) !important;
+  gap: 16px !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+html[data-ytc-custom-shorts-grid='true'] [data-ytc-shorts-hlist='true'] #scroll-container,
+html[data-ytc-custom-shorts-grid='true'] [data-ytc-shorts-hlist='true'] #scroll-outer-container {
+  overflow: visible !important;
+  white-space: normal !important;
+  width: 100% !important;
+}
+
+html[data-ytc-custom-shorts-grid='true'] [data-ytc-shorts-hlist='true'] #left-arrow,
+html[data-ytc-custom-shorts-grid='true'] [data-ytc-shorts-hlist='true'] #right-arrow {
+  display: none !important;
+}
+
+html[data-ytc-custom-shorts-grid='true'] [data-ytc-shorts-container='true'] > [data-ytc-shorts-show='true'],
+html[data-ytc-custom-shorts-grid='true'] [data-ytc-shorts-container='true'] ytm-shorts-lockup-view-model,
+html[data-ytc-custom-shorts-grid='true'] [data-ytc-shorts-container='true'] ytm-shorts-lockup-view-model-v2,
+html[data-ytc-custom-shorts-grid='true'] [data-ytc-shorts-container='true'] ytd-reel-item-renderer,
+html[data-ytc-custom-shorts-grid='true'] [data-ytc-shorts-container='true'] ytd-rich-item-renderer,
+html[data-ytc-custom-shorts-grid='true'] [data-ytc-shorts-container='true'] .ytGridShelfViewModelGridShelfItem {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  margin: 0 !important;
+  flex: none !important;
+  box-sizing: border-box !important;
+}
+
+html[data-ytc-custom-shorts-grid='true'] [data-ytc-shorts-container='true'] > [data-ytc-shorts-show='true'] {
+  display: block !important;
+}
+
+html[data-ytc-custom-shorts-grid='true'] [data-ytc-shorts-container='true'] > [data-ytc-shorts-show='true'] > * {
+  width: 100% !important;
+  max-width: 100% !important;
+}
+
+html[data-ytc-custom-shorts-grid='true'] [data-ytc-shorts-container='true'] > [data-ytc-shorts-hide='true'] {
+  display: none !important;
+}
+
+[data-ytc-empty-donor-shelf='true'] {
+  display: none !important;
+}
+
+.ytc-supplement-short {
+  display: block !important;
+  width: 100% !important;
+  min-width: 0 !important;
+}
+
+.ytc-supplement-short-link {
+  display: flex;
+  flex-direction: column;
+  text-decoration: none;
+  color: var(--yt-spec-text-primary, #0f0f0f);
+  gap: 8px;
+}
+
+html[dark] .ytc-supplement-short-link {
+  color: var(--yt-spec-text-primary, #f1f1f1);
+}
+
+.ytc-supplement-short-thumb {
+  width: 100%;
+  aspect-ratio: var(--ytc-short-aspect, 2 / 3);
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(128, 128, 128, 0.16);
+}
+
+.ytc-supplement-short-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.18s ease;
+}
+
+.ytc-supplement-short-link:hover .ytc-supplement-short-thumb img {
+  transform: scale(1.03);
+}
+
+.ytc-supplement-short-meta {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.ytc-supplement-short-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.ytc-supplement-short-title {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ytc-supplement-short-views {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--yt-spec-text-secondary, #606060);
+  margin-top: 2px;
+}
+
+html[dark] .ytc-supplement-short-views {
+  color: var(--yt-spec-text-secondary, #aaaaaa);
+}
+
+.ytc-supplement-short-menu {
+  position: relative;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  margin-right: -6px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--yt-spec-text-primary, #0f0f0f);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+html[dark] .ytc-supplement-short-menu {
+  color: var(--yt-spec-text-primary, #f1f1f1);
+}
+
+.ytc-supplement-short-menu:hover {
+  opacity: 1;
+  background: rgba(128, 128, 128, 0.2);
+}
+
+.ytc-supplement-short-menu[data-ytc-copied='true']::after {
+  content: 'コピーしました';
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  margin-bottom: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.85);
+  color: #ffffff;
+  font-size: 11px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* --- 3. タグバー下の列数調整ツールエリア --- */
+
+ytd-feed-filter-chip-bar-renderer {
+  height: 86px !important;
+  min-height: 86px !important;
+}
+
+ytd-feed-filter-chip-bar-renderer #chips-wrapper {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  justify-content: center !important;
+  height: auto !important;
+  min-height: 86px !important;
+  max-height: none !important;
+  padding: 4px 0 !important;
+  box-sizing: border-box !important;
+}
+
+ytd-feed-filter-chip-bar-renderer #chips-content {
+  width: 100% !important;
+}
+
+.ytc-chip-tools {
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  height: 28px;
+  padding: 2px 28px 0 12px;
+  white-space: nowrap;
+}
+
+.ytc-tool-group {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 5px;
+  gap: 4px;
+  border-radius: 7px;
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  background: rgba(128, 128, 128, 0.1);
+  color: var(--yt-spec-text-primary, #0f0f0f);
+  font-size: 11px;
+  font-family: inherit;
+}
+
+html[dark] .ytc-tool-group {
+  color: var(--yt-spec-text-primary, #f1f1f1);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.ytc-tool-label {
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.78;
+  padding: 0 3px;
+  white-space: nowrap;
+}
+
+.ytc-tool-btn,
+.ytc-tool-val {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+  border-radius: 5px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.ytc-tool-btn {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(128, 128, 128, 0.16);
+}
+
+.ytc-tool-btn:hover {
+  background: #ff3b5c;
+  color: #ffffff;
+}
+
+.ytc-tool-val {
+  min-width: 30px;
+  height: 20px;
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.ytc-tool-val:hover {
+  background: rgba(128, 128, 128, 0.18);
+}
+
+.ytc-tool-val.ytc-tool-active {
+  color: #ff3b5c;
+}
+
+/* --- 4. 検索結果画面のホーム風グリッドレイアウト --- */
+
+ytd-search #container.ytd-search,
+ytd-two-column-search-results-renderer,
+ytd-two-column-search-results-renderer #primary.ytd-two-column-search-results-renderer,
+ytd-search-header-renderer {
+  max-width: none !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+ytd-two-column-search-results-renderer {
+  padding: 0 24px !important;
+}
+
+ytd-two-column-search-results-renderer #secondary.ytd-two-column-search-results-renderer {
+  display: none !important;
+}
+
+ytd-search ytd-item-section-renderer > #contents.ytd-item-section-renderer {
+  display: grid !important;
+  grid-template-columns: repeat(var(--ytc-search-columns, 4), minmax(0, 1fr)) !important;
+  gap: 24px 16px !important;
+  align-items: start !important;
+}
+
+ytd-search ytd-item-section-renderer > #contents.ytd-item-section-renderer > :not(ytd-video-renderer) {
+  grid-column: 1 / -1 !important;
+  width: 100% !important;
+}
+
+ytd-search ytd-video-renderer {
+  margin-top: 0 !important;
+  width: 100% !important;
+  min-width: 0 !important;
+}
+
+ytd-search ytd-video-renderer #dismissible.ytd-video-renderer {
+  display: flex !important;
+  flex-direction: column !important;
+  width: 100% !important;
+}
+
+ytd-search ytd-video-renderer ytd-thumbnail.ytd-video-renderer {
+  width: 100% !important;
+  max-width: none !important;
+  min-width: 0 !important;
+  height: auto !important;
+  margin-right: 0 !important;
+  margin-bottom: 10px !important;
+  flex: none !important;
+}
+
+ytd-search ytd-video-renderer .text-wrapper.ytd-video-renderer {
+  width: 100% !important;
+  max-width: none !important;
+  min-width: 0 !important;
+  padding: 0 !important;
+}
+
+ytd-search ytd-video-renderer #video-title.ytd-video-renderer {
+  font-size: 1.5rem !important;
+  line-height: 2.1rem !important;
+  display: -webkit-box !important;
+  -webkit-line-clamp: 2 !important;
+  -webkit-box-orient: vertical !important;
+  overflow: hidden !important;
+}
+
+ytd-search ytd-video-renderer #channel-info.ytd-video-renderer {
+  padding: 6px 0 4px !important;
+}
+
+ytd-search ytd-video-renderer .metadata-snippet-container,
+ytd-search ytd-video-renderer .metadata-snippet-container-one-line,
+ytd-search ytd-video-renderer #description-text,
+ytd-search ytd-video-renderer ytd-expandable-metadata-renderer {
+  display: none !important;
+}
+
+ytd-search-header-renderer .ytc-chip-tools {
+  padding: 4px 0 8px !important;
+}

@@ -1,6 +1,7 @@
 import { loadSettings, saveSettings, subscribeSettings } from '../shared/storage';
 import { DEFAULT_SETTINGS, ExtensionSettings } from '../shared/types';
 import { applyLayoutSettings, resetLayoutNavigationState } from './layout';
+import { applyPlaylistDeck, closePlaylistDeck } from './playlistDeck';
 import { applyTagBarSettings } from './tagBar';
 
 let activeSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
@@ -33,6 +34,7 @@ function applyAll(): void {
       onChangeShortsColumns: (shortsColumns) => updateSettings({ shortsColumns }),
     },
   );
+  applyPlaylistDeck(activeSettings, updateSettings);
 }
 
 /**
@@ -54,7 +56,9 @@ function isOwnMutation(mutation: MutationRecord): boolean {
   const target = mutation.target as HTMLElement | null;
   if (!target) return false;
   if (
-    target.closest?.('.ytc-chip-tools, .ytc-supplement-short, [data-ytc-moved-short="true"]')
+    target.closest?.(
+      '.ytc-chip-tools, .ytc-supplement-short, [data-ytc-moved-short="true"], .ytc-playlist-toolbar-host, #ytc-custom-page, .ytc-sidebar-playlists-entry, .ytc-mini-sidebar-playlists-entry, .ytc-pl-menu-popup, ytd-video-preview, ytd-video-preview-loader, #video-preview',
+    )
   ) {
     return true;
   }
@@ -73,7 +77,12 @@ async function bootstrap(): Promise<void> {
     applyAll();
   });
 
+  window.addEventListener('yt-navigate-start', () => {
+    closePlaylistDeck();
+  });
+
   window.addEventListener('yt-navigate-finish', () => {
+    closePlaylistDeck();
     resetLayoutNavigationState();
     scheduleApply();
   });

@@ -128,4 +128,19 @@ export function applyTagBarSettings(
     .forEach((header) => {
       ensureToolsBar(header, state);
     });
+
+  document
+    .querySelectorAll<HTMLElement>('ytd-browse[page-subtype="playlist"] ytd-playlist-video-list-renderer')
+    .forEach((listRenderer) => {
+      const parent = listRenderer.parentElement;
+      if (!parent) return;
+
+      let host = parent.querySelector<HTMLElement>(':scope > .ytc-playlist-toolbar-host');
+      if (!host) {
+        host = document.createElement('div');
+        host.className = 'ytc-playlist-toolbar-host';
+        parent.insertBefore(host, listRenderer);
+      }
+      ensureToolsBar(host, state);
+    });
 }

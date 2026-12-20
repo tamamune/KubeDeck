@@ -41,9 +41,24 @@ export function mergeSettings(raw: unknown): ExtensionSettings {
         ? legacyLayout.shortsColumns
         : DEFAULT_SETTINGS.shortsColumns;
 
+  const playlistOrder = Array.isArray(obj.playlistOrder)
+    ? obj.playlistOrder.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    : [...DEFAULT_SETTINGS.playlistOrder];
+
+  const collapsedPlaylists: Record<string, boolean> = {};
+  if (obj.collapsedPlaylists && typeof obj.collapsedPlaylists === 'object' && !Array.isArray(obj.collapsedPlaylists)) {
+    for (const [key, value] of Object.entries(obj.collapsedPlaylists as Record<string, unknown>)) {
+      if (typeof value === 'boolean') {
+        collapsedPlaylists[key] = value;
+      }
+    }
+  }
+
   return {
     gridColumns,
     shortsColumns,
+    playlistOrder,
+    collapsedPlaylists,
   };
 }
 

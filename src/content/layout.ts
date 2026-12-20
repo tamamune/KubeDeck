@@ -115,15 +115,19 @@ function countUniqueShortIds(el: Element): number {
  * ボトムアップ方式でページ内のすべてのショート棚コンテナとアイテムを自動検出する
  */
 function collectShortsShelves(): ShortsShelfInfo[] {
+  if (location.pathname.startsWith('/shorts')) {
+    return [];
+  }
+
   const candidates = new Set<HTMLElement>();
 
   document
     .querySelectorAll<HTMLAnchorElement>('a[href*="/shorts/"]')
     .forEach((link) => {
-      // 検索結果の個別動画カード（ytd-video-renderer）や左メニュー等は除外
+      // 検索結果の個別動画カード（ytd-video-renderer）や左メニュー、ショート再生画面等は除外
       if (
         link.closest(
-          'ytd-video-renderer, ytd-mini-guide-renderer, ytd-guide-renderer, #ytc-custom-page',
+          'ytd-video-renderer, ytd-mini-guide-renderer, ytd-guide-renderer, #ytc-custom-page, ytd-shorts, ytd-reel-video-renderer, #shorts-container, #shorts-inner-container, ytd-browse[hidden]',
         )
       ) {
         return;
@@ -205,9 +209,10 @@ function collectShortsShelves(): ShortsShelfInfo[] {
  */
 function applyShortsShelfLayout(shortsColumns: number): void {
   const root = document.documentElement;
-  const shelves = collectShortsShelves();
+  const isShortsPage = location.pathname.startsWith('/shorts');
+  const shelves = isShortsPage ? [] : collectShortsShelves();
 
-  if (shortsColumns > 0) {
+  if (shortsColumns > 0 && !isShortsPage) {
     root.dataset.ytcCustomShortsGrid = 'true';
     root.style.setProperty('--ytc-shorts-columns', String(shortsColumns));
     document.querySelectorAll<HTMLElement>('ytd-rich-grid-renderer').forEach((grid) => {
@@ -386,11 +391,10 @@ function applyShortsShelfLayout(shortsColumns: number): void {
 export function applyLayoutSettings(settings: ExtensionSettings): void {
   const root = document.documentElement;
 
-  // 検索結果の列数は指定値（0=標準時は4列）に連動させる
-  root.style.setProperty(
-    '--ytc-search-columns',
-    String(settings.gridColumns > 0 ? settings.gridColumns : 4),
-  );
+  // 検索結果・再生リストの列数は指定値（0=標準時は4列）に連動させる
+  const resolvedColumns = String(settings.gridColumns > 0 ? settings.gridColumns : 4);
+  root.style.setProperty('--ytc-search-columns', resolvedColumns);
+  root.style.setProperty('--ytc-playlist-columns', resolvedColumns);
 
   if (settings.gridColumns > 0) {
     root.dataset.ytcCustomGrid = 'true';

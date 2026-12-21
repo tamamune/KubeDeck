@@ -184,7 +184,7 @@ function buildCustomCardPreviewData(
   const parsedIndex = rawIndex !== undefined ? Number(rawIndex) : NaN;
   const title = card.dataset.ytcVideoTitle ?? '';
 
-  const anchor = card.querySelector<HTMLAnchorElement>('.ytc-pl-thumb');
+  const anchor = card.querySelector<HTMLAnchorElement>('.ytc-pl-thumb, .ytc-sw-thumb, .ytc-sff-thumb');
   const relativeUrl = anchor?.href
     ? (() => {
         try {
@@ -244,6 +244,7 @@ function openNativePreview(
   thumbnail: HTMLElement,
   built: { videoId: string; videoPreviewData: VideoPreviewData } | null,
 ): void {
+  if (document.documentElement.dataset.ytcDummyThumbnails === 'true') return;
   if (!built) return;
   const { videoId, videoPreviewData } = built;
 
@@ -294,11 +295,16 @@ function bindCardEvents(
 ): void {
   card.dataset.ytcNativePreviewBound = 'true';
 
-  thumbnail.addEventListener('mouseenter', () => {
+  thumbnail.addEventListener('mouseenter', (e) => {
+    if ((e.target as Element | null)?.closest('.ytc-quick-pl-btn')) {
+      clearHoverTimer();
+      return;
+    }
     clearHoverTimer();
     hoverTimer = window.setTimeout(() => {
       hoverTimer = null;
       if (!card.isConnected || !thumbnail.isConnected) return;
+      if (thumbnail.querySelector('.ytc-quick-pl-btn:hover')) return;
       openNativePreview(card, thumbnail, getData());
     }, PREVIEW_DELAY_MS);
   });
@@ -338,6 +344,24 @@ function bindPlaylistThumbnails(): void {
   );
   customCards.forEach((card) => {
     const thumbnail = card.querySelector<HTMLElement>('.ytc-pl-thumb');
+    if (!thumbnail) return;
+    bindCardEvents(card, thumbnail, () => buildCustomCardPreviewData(card));
+  });
+
+  const subWeeklyCards = document.querySelectorAll<HTMLElement>(
+    '#ytc-sub-weekly-view .ytc-sw-card:not([data-ytc-native-preview-bound="true"])',
+  );
+  subWeeklyCards.forEach((card) => {
+    const thumbnail = card.querySelector<HTMLElement>('.ytc-sw-thumb');
+    if (!thumbnail) return;
+    bindCardEvents(card, thumbnail, () => buildCustomCardPreviewData(card));
+  });
+
+  const folderFeedCards = document.querySelectorAll<HTMLElement>(
+    '#ytc-sub-folder-feed-page .ytc-sff-card:not([data-ytc-native-preview-bound="true"])',
+  );
+  folderFeedCards.forEach((card) => {
+    const thumbnail = card.querySelector<HTMLElement>('.ytc-sff-thumb');
     if (!thumbnail) return;
     bindCardEvents(card, thumbnail, () => buildCustomCardPreviewData(card));
   });
@@ -482,10 +506,16 @@ function bootstrap(): void {
     (e) => {
       const target = e.target as Element | null;
       if (!target) return;
+      if (target.closest('.ytc-quick-pl-btn')) {
+        clearHoverTimer();
+        return;
+      }
 
-      const customCard = target.closest<HTMLElement>('#ytc-custom-page .ytc-pl-card');
+      const customCard = target.closest<HTMLElement>(
+        '#ytc-custom-page .ytc-pl-card, #ytc-sub-weekly-view .ytc-sw-card, #ytc-sub-folder-feed-page .ytc-sff-card',
+      );
       if (customCard && customCard.dataset.ytcNativePreviewBound !== 'true') {
-        const thumb = customCard.querySelector<HTMLElement>('.ytc-pl-thumb');
+        const thumb = customCard.querySelector<HTMLElement>('.ytc-pl-thumb, .ytc-sw-thumb, .ytc-sff-thumb');
         if (thumb && thumb.contains(target)) {
           bindCardEvents(customCard, thumb, () => buildCustomCardPreviewData(customCard));
           clearHoverTimer();

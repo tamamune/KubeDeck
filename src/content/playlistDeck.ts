@@ -5,16 +5,27 @@ import {
   PlaylistSummary,
   PlaylistVideoItem,
 } from './playlistFetcher';
+import { closeSettingsModal, openSettingsModal } from './settingsModal';
+import { closeSubscriptionFoldersPage } from './subscriptionFoldersPage';
+import { applyThumbnailEnhancements } from './thumbnailEnhancements';
 
 const CUSTOM_PAGE_ID = 'ytc-custom-page';
 const SIDEBAR_BTN_CLASS = 'ytc-sidebar-playlists-entry';
 const MINI_SIDEBAR_BTN_CLASS = 'ytc-mini-sidebar-playlists-entry';
+const SIDEBAR_SETTINGS_BTN_CLASS = 'ytc-sidebar-settings-entry';
+const MINI_SIDEBAR_SETTINGS_BTN_CLASS = 'ytc-mini-sidebar-settings-entry';
 const SIDEBAR_ACTIVE_CLASS = 'ytc-sidebar-active';
 const AUTO_SYNC_COOLDOWN_MS = 5000;
 
 const PLAYLIST_ICON_SVG = `
   <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true">
     <path d="M22 7H2v1h20V7zm-9 5H2v-1h11v1zm0 4H2v-1h11v1zm2 3v-8l7 4-7 4z"/>
+  </svg>
+`;
+
+const SETTINGS_ICON_SVG = `
+  <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true">
+    <path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.28 7.28 0 0 0-1.62-.94l-.36-2.54a.49.49 0 0 0-.48-.41h-3.84a.49.49 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.31.6.22l2.39-.96c.5.37 1.03.7 1.62.94l.36 2.54c.04.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.57 1.62-.94l2.39.96c.22.09.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/>
   </svg>
 `;
 
@@ -681,6 +692,9 @@ function createVideoCard(video: PlaylistVideoItem): HTMLElement {
   card.dataset.ytcPlaylistId = video.playlistId;
   card.dataset.ytcVideoIndex = String(video.index);
   card.dataset.ytcVideoTitle = video.title;
+  if (video.channelName) card.dataset.ytcChannelName = video.channelName;
+  if (video.channelUrl) card.dataset.ytcChannelUrl = video.channelUrl;
+  if (video.channelId) card.dataset.ytcChannelId = video.channelId;
 
   const thumbLink = document.createElement('a');
   thumbLink.className = 'ytc-pl-thumb';
@@ -789,7 +803,8 @@ function renderDeck(): void {
   colDec.textContent = '−';
   colDec.setAttribute('aria-label', '動画列数を減らす');
   colDec.addEventListener('click', () => {
-    latestUpdateCallback?.({ gridColumns: stepColumnValue(gridColumns, -1) });
+    const current = latestSettings?.gridColumns ?? 0;
+    latestUpdateCallback?.({ gridColumns: stepColumnValue(current, -1) });
   });
 
   const colVal = document.createElement('button');
@@ -809,7 +824,8 @@ function renderDeck(): void {
   colInc.textContent = '＋';
   colInc.setAttribute('aria-label', '動画列数を増やす');
   colInc.addEventListener('click', () => {
-    latestUpdateCallback?.({ gridColumns: stepColumnValue(gridColumns, 1) });
+    const current = latestSettings?.gridColumns ?? 0;
+    latestUpdateCallback?.({ gridColumns: stepColumnValue(current, 1) });
   });
 
   colGroup.append(colLabel, colDec, colVal, colInc);
@@ -1075,6 +1091,7 @@ function renderDeck(): void {
   page.appendChild(listWrap);
   if (settings) {
     lastRenderedStructureKey = getDeckStructureKey(settings);
+    applyThumbnailEnhancements(settings);
   }
   if (window.scrollY !== prevScrollY) {
     window.scrollTo(0, prevScrollY);
@@ -1085,6 +1102,9 @@ function renderDeck(): void {
  * カスタム再生リスト画面を開く
  */
 function openPlaylistDeck(): void {
+  window.dispatchEvent(new CustomEvent('ytc-close-folder-feed'));
+  closeSettingsModal();
+  closeSubscriptionFoldersPage();
   const wasOpen = deckOpen;
   deckOpen = true;
   document.documentElement.dataset.ytcPlaylistDeckOpen = 'true';
@@ -1119,40 +1139,81 @@ export function closePlaylistDeck(): void {
 }
 
 /**
- * 左サイドバー（展開・ミニ）に「再生リスト」ボタンを1つずつ挿入する
+ * 設定モーダル（一般設定 / Google Drive 同期タブ）を現在画面の中央に開く
+ */
+function openSettingsPage(): void {
+  openSettingsModal('general');
+}
+
+/**
+ * 左サイドバー（展開・ミニ）に「再生リスト」「設定」ボタンを1つずつ挿入する
  */
 function ensureSidebarButtons(): void {
   // 展開サイドバー
   const guideItems = document.querySelector<HTMLElement>(
     'ytd-guide-renderer #sections > ytd-guide-section-renderer:first-of-type > #items',
   );
-  if (guideItems && !guideItems.querySelector(`.${SIDEBAR_BTN_CLASS}`)) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = SIDEBAR_BTN_CLASS;
-    btn.innerHTML = `<span class="ytc-sidebar-icon">${PLAYLIST_ICON_SVG}</span><span class="ytc-sidebar-label">再生リスト</span>`;
-    btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      openPlaylistDeck();
-    });
-    guideItems.appendChild(btn);
+  if (guideItems) {
+    let playlistBtn = guideItems.querySelector<HTMLElement>(`.${SIDEBAR_BTN_CLASS}`);
+    if (!playlistBtn) {
+      playlistBtn = document.createElement('button');
+      (playlistBtn as HTMLButtonElement).type = 'button';
+      playlistBtn.className = SIDEBAR_BTN_CLASS;
+      playlistBtn.innerHTML = `<span class="ytc-sidebar-icon">${PLAYLIST_ICON_SVG}</span><span class="ytc-sidebar-label">再生リスト</span>`;
+      playlistBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openPlaylistDeck();
+      });
+      guideItems.appendChild(playlistBtn);
+    }
+
+    if (!guideItems.querySelector(`.${SIDEBAR_SETTINGS_BTN_CLASS}`)) {
+      const settingsBtn = document.createElement('button');
+      settingsBtn.type = 'button';
+      settingsBtn.className = SIDEBAR_SETTINGS_BTN_CLASS;
+      settingsBtn.title = '設定（Google Drive 同期）';
+      settingsBtn.innerHTML = `<span class="ytc-sidebar-icon">${SETTINGS_ICON_SVG}</span><span class="ytc-sidebar-label">設定</span>`;
+      settingsBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openSettingsPage();
+      });
+      playlistBtn.insertAdjacentElement('afterend', settingsBtn);
+    }
   }
 
   // ミニサイドバー
   const miniItems = document.querySelector<HTMLElement>('ytd-mini-guide-renderer #items');
-  if (miniItems && !miniItems.querySelector(`.${MINI_SIDEBAR_BTN_CLASS}`)) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = MINI_SIDEBAR_BTN_CLASS;
-    btn.title = '再生リスト';
-    btn.innerHTML = `<span class="ytc-sidebar-icon">${PLAYLIST_ICON_SVG}</span><span class="ytc-mini-sidebar-label">再生リスト</span>`;
-    btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      openPlaylistDeck();
-    });
-    miniItems.appendChild(btn);
+  if (miniItems) {
+    let miniPlaylistBtn = miniItems.querySelector<HTMLElement>(`.${MINI_SIDEBAR_BTN_CLASS}`);
+    if (!miniPlaylistBtn) {
+      miniPlaylistBtn = document.createElement('button');
+      (miniPlaylistBtn as HTMLButtonElement).type = 'button';
+      miniPlaylistBtn.className = MINI_SIDEBAR_BTN_CLASS;
+      miniPlaylistBtn.title = '再生リスト';
+      miniPlaylistBtn.innerHTML = `<span class="ytc-sidebar-icon">${PLAYLIST_ICON_SVG}</span><span class="ytc-mini-sidebar-label">再生リスト</span>`;
+      miniPlaylistBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openPlaylistDeck();
+      });
+      miniItems.appendChild(miniPlaylistBtn);
+    }
+
+    if (!miniItems.querySelector(`.${MINI_SIDEBAR_SETTINGS_BTN_CLASS}`)) {
+      const miniSettingsBtn = document.createElement('button');
+      miniSettingsBtn.type = 'button';
+      miniSettingsBtn.className = MINI_SIDEBAR_SETTINGS_BTN_CLASS;
+      miniSettingsBtn.title = '設定（Google Drive 同期）';
+      miniSettingsBtn.innerHTML = `<span class="ytc-sidebar-icon">${SETTINGS_ICON_SVG}</span><span class="ytc-mini-sidebar-label">設定</span>`;
+      miniSettingsBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openSettingsPage();
+      });
+      miniPlaylistBtn.insertAdjacentElement('afterend', miniSettingsBtn);
+    }
   }
 
   updateSidebarActiveState();

@@ -1,5 +1,15 @@
 import { DEFAULT_SETTINGS } from '../shared/types';
 import { PENDING_RELOAD_TAB_KEY, SETTINGS_STORAGE_KEY } from '../shared/storage';
+import { SyncMessageRequest, SyncMessageResponse } from '../shared/syncTypes';
+import {
+  getSyncStatusSnapshot,
+  initializeDriveSync,
+  pullFromDrive,
+  pushToDrive,
+  signOutDrive,
+  syncNow,
+  updateSyncConfig,
+} from './driveSyncService';
 
 /** YouTubeタブのデフォルト表示倍率（80%） */
 const DEFAULT_YOUTUBE_ZOOM = 0.8;
@@ -57,9 +67,54 @@ async function reloadPendingTabIfNeeded(): Promise<void> {
   }
 }
 
-// Service Worker起動時に待機中のタブ再読み込みと既存YouTubeタブへのズーム適用を実行
+// Service Worker起動時に待機中のタブ再読み込み・既存YouTubeタブへのズーム適用・Drive同期初期化を実行
 void reloadPendingTabIfNeeded();
 void applyZoomToExistingYouTubeTabs();
+initializeDriveSync();
+
+/**
+ * 同期関連メッセージを処理する
+ */
+async function handleSyncMessage(request: SyncMessageRequest): Promise<SyncMessageResponse> {
+  switch (request.type) {
+    case 'KUBEDECK_SYNC_GET_STATUS':
+      return { ok: true, snapshot: await getSyncStatusSnapshot() };
+    case 'KUBEDECK_SYNC_UPDATE_CONFIG':
+      return updateSyncConfig(request.patch);
+    case 'KUBEDECK_SYNC_NOW':
+      return syncNow(request.interactive ?? true);
+    case 'KUBEDECK_SYNC_PUSH':
+      return pushToDrive(request.interactive ?? true);
+    case 'KUBEDECK_SYNC_PULL':
+      return pullFromDrive(request.interactive ?? true);
+    case 'KUBEDECK_SYNC_SIGN_OUT':
+      return signOutDrive();
+    case 'KUBEDECK_OPEN_OPTIONS':
+      await chrome.runtime.openOptionsPage();
+      return { ok: true };
+  }
+}
+
+chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
+  if (!message || typeof message !== 'object' || !('type' in message)) {
+    return false;
+  }
+  const type = (message as { type?: unknown }).type;
+  if (typeof type !== 'string' || !type.startsWith('KUBEDECK_')) {
+    return false;
+  }
+
+  void handleSyncMessage(message as SyncMessageRequest)
+    .then((response) => sendResponse(response))
+    .catch((err: unknown) => {
+      sendResponse({
+        ok: false,
+        error: err instanceof Error ? err.message : '同期メッセージの処理に失敗しました。',
+      } satisfies SyncMessageResponse);
+    });
+
+  return true;
+});
 
 // 初回インストール時にデフォルト設定を保存し、既存YouTubeタブへ80%ズームを適用
 chrome.runtime.onInstalled.addListener(async () => {

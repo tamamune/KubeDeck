@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import react from '@vitejs/plugin-react';
 import { build } from 'vite';
 import { writeAllIcons } from './generate-icons.mjs';
 
@@ -71,7 +72,7 @@ async function runBuild() {
     path.resolve(rootDir, 'content.css'),
   );
 
-  // 5. Background Service Worker を単一 ES モジュールとしてルートの background.js へビルド
+  // 6. Background Service Worker を単一 ES モジュールとしてルートの background.js へビルド
   await build({
     root: rootDir,
     publicDir: false,
@@ -90,6 +91,39 @@ async function runBuild() {
       },
     },
   });
+
+  // 7. Options 画面（Google Drive 同期設定）をルートの options.js / options.html / options.css へビルド・コピー
+  await build({
+    root: rootDir,
+    publicDir: false,
+    plugins: [react()],
+    define: {
+      'process.env.NODE_ENV': JSON.stringify('production'),
+    },
+    build: {
+      outDir: rootDir,
+      emptyOutDir: false,
+      lib: {
+        entry: path.resolve(rootDir, 'src/options/index.tsx'),
+        formats: ['es'],
+        fileName: () => 'options.js',
+      },
+      rollupOptions: {
+        output: {
+          inlineDynamicImports: true,
+        },
+      },
+    },
+  });
+
+  fs.copyFileSync(
+    path.resolve(rootDir, 'public/options.html'),
+    path.resolve(rootDir, 'options.html'),
+  );
+  fs.copyFileSync(
+    path.resolve(rootDir, 'src/options/options.css'),
+    path.resolve(rootDir, 'options.css'),
+  );
 
   console.log('Chrome拡張機能のビルドが完了しました: ルートディレクトリ');
 }

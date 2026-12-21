@@ -1,0 +1,423 @@
+import {
+  DRIVE_SYNC_SCHEMA_VERSION,
+  DriveSyncConfigPatch,
+  DriveSyncEnvelope,
+  DriveSyncState,
+  SyncMessageResponse,
+  SyncStatusSnapshot,
+} from '../shared/syncTypes';
+import {
+  loadDriveSyncState,
+  loadSettings,
+  patchDriveSyncState,
+  saveSettings,
+  SETTINGS_STORAGE_KEY,
+} from '../shared/storage';
+import {
+  clearCachedAccessToken,
+  downloadSettingsFile,
+  DriveAuthUnconfiguredError,
+  findSettingsFile,
+  getDriveRedirectUri,
+  hasManifestOAuthConfig,
+  uploadSettingsFile,
+  withValidToken,
+} from './googleDriveClient';
+
+/** ローカル設定変更時の自動アップロード待機時間（ms） */
+const AUTO_PUSH_DEBOUNCE_MS = 3000;
+
+/** リモート反映中フラグ（storage.onChanged の無限ループ防止） */
+let isApplyingRemote = false;
+
+/** 同期処理実行中フラグ */
+let isSyncing = false;
+
+/** 自動アップロード用デバウンスタイマー */
+let autoPushTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** 初期化済みフラグ */
+let initialized = false;
+
+/**
+ * 認証設定が構成済みかどうかを判定する
+ */
+function hasAnyOAuthConfig(state: DriveSyncState): boolean {
+  return hasManifestOAuthConfig() || state.customClientId.trim().length > 0;
+}
+
+/**
+ * 現在の同期ステータススナップショットを取得する
+ */
+export async function getSyncStatusSnapshot(): Promise<SyncStatusSnapshot> {
+  const [state, settings] = await Promise.all([loadDriveSyncState(), loadSettings()]);
+  const hasManifestOAuth = hasManifestOAuthConfig();
+
+  // 未構成のときに status がズレていたら補正する
+  const normalizedState: DriveSyncState =
+    !hasManifestOAuth && state.customClientId.trim().length === 0 && state.status === 'idle'
+      ? { ...state, status: 'unconfigured' }
+      : state;
+
+  return {
+    state: normalizedState,
+    settings,
+    redirectUri: getDriveRedirectUri(),
+    hasManifestOAuth,
+  };
+}
+
+/**
+ * エラーをユーザー向けメッセージへ整形する
+ */
+function toErrorMessage(err: unknown): string {
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  return 'Google Drive との同期中に不明なエラーが発生しました。';
+}
+
+/**
+ * 同期設定（有効/無効・自動同期・カスタムクライアントID）を更新する
+ */
+export async function updateSyncConfig(
+  patch: DriveSyncConfigPatch,
+): Promise<SyncMessageResponse> {
+  const current = await loadDriveSyncState();
+  const nextCustomClientId =
+    typeof patch.customClientId === 'string'
+      ? patch.customClientId.trim()
+      : current.customClientId;
+
+  const clientIdChanged = nextCustomClientId !== current.customClientId;
+  if (clientIdChanged) {
+    await clearCachedAccessToken();
+  }
+
+  const nextHasConfig = hasManifestOAuthConfig() || nextCustomClientId.length > 0;
+  const nextEnabled = typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled;
+  const nextAutoSync = typeof patch.autoSync === 'boolean' ? patch.autoSync : current.autoSync;
+
+  const updated = await patchDriveSyncState({
+    enabled: nextEnabled,
+    autoSync: nextAutoSync,
+    customClientId: nextCustomClientId,
+    status: nextHasConfig ? (current.status === 'unconfigured' ? 'idle' : current.status) : 'unconfigured',
+    lastError: nextHasConfig ? null : current.lastError,
+  });
+
+  if (!updated.enabled && autoPushTimer) {
+    clearTimeout(autoPushTimer);
+    autoPushTimer = null;
+  }
+
+  return {
+    ok: true,
+    snapshot: await getSyncStatusSnapshot(),
+    message: '同期設定を更新しました。',
+  };
+}
+
+/**
+ * ローカル設定を Google Drive にアップロードする（Push）
+ */
+export async function pushToDrive(interactive = true): Promise<SyncMessageResponse> {
+  if (isSyncing) {
+    return {
+      ok: false,
+      snapshot: await getSyncStatusSnapshot(),
+      error: '別の同期処理を実行中です。少し待ってから再度お試しください。',
+    };
+  }
+
+  isSyncing = true;
+  const currentState = await loadDriveSyncState();
+
+  try {
+    await patchDriveSyncState({ status: 'syncing', lastError: null });
+    const settings = await loadSettings();
+    const now = Date.now();
+    const envelope: DriveSyncEnvelope = {
+      schemaVersion: DRIVE_SYNC_SCHEMA_VERSION,
+      app: 'KubeDeck',
+      updatedAt: currentState.localUpdatedAt > 0 ? currentState.localUpdatedAt : now,
+      settings,
+    };
+
+    const meta = await withValidToken(currentState.customClientId, interactive, async (token) => {
+      const existing = currentState.driveFileId
+        ? { id: currentState.driveFileId, name: '' }
+        : await findSettingsFile(token);
+      return uploadSettingsFile(token, envelope, existing?.id ?? null);
+    });
+
+    await patchDriveSyncState({
+      status: 'synced',
+      driveFileId: meta.id,
+      lastSyncedAt: Date.now(),
+      remoteUpdatedAt: envelope.updatedAt,
+      localUpdatedAt: envelope.updatedAt,
+      lastError: null,
+    });
+
+    return {
+      ok: true,
+      snapshot: await getSyncStatusSnapshot(),
+      message: '現在の KubeDeck 設定を Google Drive に保存しました。',
+    };
+  } catch (err) {
+    const message = toErrorMessage(err);
+    await patchDriveSyncState({
+      status: err instanceof DriveAuthUnconfiguredError ? 'unconfigured' : 'error',
+      lastError: message,
+    });
+    return {
+      ok: false,
+      snapshot: await getSyncStatusSnapshot(),
+      error: message,
+    };
+  } finally {
+    isSyncing = false;
+  }
+}
+
+/**
+ * Google Drive から設定を取得してローカルへ反映する（Pull）
+ */
+export async function pullFromDrive(interactive = true): Promise<SyncMessageResponse> {
+  if (isSyncing) {
+    return {
+      ok: false,
+      snapshot: await getSyncStatusSnapshot(),
+      error: '別の同期処理を実行中です。少し待ってから再度お試しください。',
+    };
+  }
+
+  isSyncing = true;
+  const currentState = await loadDriveSyncState();
+
+  try {
+    await patchDriveSyncState({ status: 'syncing', lastError: null });
+
+    const result = await withValidToken(currentState.customClientId, interactive, async (token) => {
+      const file = await findSettingsFile(token);
+      if (!file) return null;
+      const envelope = await downloadSettingsFile(token, file.id);
+      return { fileId: file.id, envelope };
+    });
+
+    if (!result) {
+      await patchDriveSyncState({
+        status: 'idle',
+        driveFileId: null,
+        lastError: null,
+      });
+      return {
+        ok: true,
+        snapshot: await getSyncStatusSnapshot(),
+        message: 'Google Drive 上に保存済みの設定ファイルはまだ見つかりませんでした。',
+      };
+    }
+
+    isApplyingRemote = true;
+    try {
+      await saveSettings(result.envelope.settings, { fromRemote: true });
+    } finally {
+      // storage.onChanged イベントが非同期に届く可能性を考慮して少し遅らせて解除する
+      setTimeout(() => {
+        isApplyingRemote = false;
+      }, 200);
+    }
+
+    await patchDriveSyncState({
+      status: 'synced',
+      driveFileId: result.fileId,
+      lastSyncedAt: Date.now(),
+      remoteUpdatedAt: result.envelope.updatedAt,
+      localUpdatedAt: result.envelope.updatedAt,
+      lastError: null,
+    });
+
+    return {
+      ok: true,
+      snapshot: await getSyncStatusSnapshot(),
+      message: 'Google Drive から KubeDeck 設定を復元しました。',
+    };
+  } catch (err) {
+    const message = toErrorMessage(err);
+    await patchDriveSyncState({
+      status: err instanceof DriveAuthUnconfiguredError ? 'unconfigured' : 'error',
+      lastError: message,
+    });
+    return {
+      ok: false,
+      snapshot: await getSyncStatusSnapshot(),
+      error: message,
+    };
+  } finally {
+    isSyncing = false;
+  }
+}
+
+/**
+ * リモートとローカルの更新日時を比較し、新しい方を優先して同期する
+ */
+export async function syncNow(interactive = true): Promise<SyncMessageResponse> {
+  if (isSyncing) {
+    return {
+      ok: false,
+      snapshot: await getSyncStatusSnapshot(),
+      error: '別の同期処理を実行中です。少し待ってから再度お試しください。',
+    };
+  }
+
+  isSyncing = true;
+  const currentState = await loadDriveSyncState();
+
+  try {
+    await patchDriveSyncState({ status: 'syncing', lastError: null });
+
+    const remote = await withValidToken(currentState.customClientId, interactive, async (token) => {
+      const file = await findSettingsFile(token);
+      if (!file) return null;
+      const envelope = await downloadSettingsFile(token, file.id);
+      return { fileId: file.id, envelope };
+    });
+
+    // リモートにファイルが存在しない場合は現在のローカル設定を初回保存する
+    if (!remote) {
+      isSyncing = false;
+      return pushToDrive(interactive);
+    }
+
+    const remoteUpdatedAt = remote.envelope.updatedAt;
+    const localUpdatedAt = currentState.localUpdatedAt;
+
+    if (remoteUpdatedAt > localUpdatedAt) {
+      isApplyingRemote = true;
+      try {
+        await saveSettings(remote.envelope.settings, { fromRemote: true });
+      } finally {
+        setTimeout(() => {
+          isApplyingRemote = false;
+        }, 200);
+      }
+
+      await patchDriveSyncState({
+        status: 'synced',
+        driveFileId: remote.fileId,
+        lastSyncedAt: Date.now(),
+        remoteUpdatedAt,
+        localUpdatedAt: remoteUpdatedAt,
+        lastError: null,
+      });
+
+      return {
+        ok: true,
+        snapshot: await getSyncStatusSnapshot(),
+        message: 'Google Drive の新しい設定をこの端末に反映しました。',
+      };
+    }
+
+    if (localUpdatedAt > remoteUpdatedAt) {
+      isSyncing = false;
+      return pushToDrive(interactive);
+    }
+
+    await patchDriveSyncState({
+      status: 'synced',
+      driveFileId: remote.fileId,
+      lastSyncedAt: Date.now(),
+      remoteUpdatedAt,
+      lastError: null,
+    });
+
+    return {
+      ok: true,
+      snapshot: await getSyncStatusSnapshot(),
+      message: 'Google Drive とこの端末の設定はすでに最新です。',
+    };
+  } catch (err) {
+    const message = toErrorMessage(err);
+    await patchDriveSyncState({
+      status: err instanceof DriveAuthUnconfiguredError ? 'unconfigured' : 'error',
+      lastError: message,
+    });
+    return {
+      ok: false,
+      snapshot: await getSyncStatusSnapshot(),
+      error: message,
+    };
+  } finally {
+    isSyncing = false;
+  }
+}
+
+/**
+ * Google Drive 連携を解除し、キャッシュされたトークンを破棄する
+ */
+export async function signOutDrive(): Promise<SyncMessageResponse> {
+  if (autoPushTimer) {
+    clearTimeout(autoPushTimer);
+    autoPushTimer = null;
+  }
+
+  const current = await loadDriveSyncState();
+  await clearCachedAccessToken();
+
+  const hasConfig = hasAnyOAuthConfig(current);
+  await patchDriveSyncState({
+    enabled: false,
+    driveFileId: null,
+    status: hasConfig ? 'idle' : 'unconfigured',
+    lastError: null,
+  });
+
+  return {
+    ok: true,
+    snapshot: await getSyncStatusSnapshot(),
+    message: 'Google Drive 連携を解除しました。',
+  };
+}
+
+/**
+ * ローカル設定変更時のデバウンス自動アップロードを予約する
+ */
+function scheduleAutoPush(): void {
+  if (autoPushTimer) {
+    clearTimeout(autoPushTimer);
+  }
+  autoPushTimer = setTimeout(() => {
+    autoPushTimer = null;
+    void (async () => {
+      const state = await loadDriveSyncState();
+      if (!state.enabled || !state.autoSync || !hasAnyOAuthConfig(state)) {
+        return;
+      }
+      await pushToDrive(false);
+    })();
+  }, AUTO_PUSH_DEBOUNCE_MS);
+}
+
+/**
+ * Google Drive 同期サービスを初期化する（Service Worker 起動時に呼び出す）
+ */
+export function initializeDriveSync(): void {
+  if (initialized) return;
+  initialized = true;
+
+  // ローカル設定変更を検知して自動同期を予約する
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local' || !changes[SETTINGS_STORAGE_KEY]) return;
+    if (isApplyingRemote) return;
+    scheduleAutoPush();
+  });
+
+  // 起動時に同期が有効かつ設定済みなら非対話で初回同期を試みる
+  void (async () => {
+    const state = await loadDriveSyncState();
+    if (state.enabled && hasAnyOAuthConfig(state)) {
+      await syncNow(false);
+    }
+  })();
+}

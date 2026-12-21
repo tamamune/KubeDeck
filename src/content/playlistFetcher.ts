@@ -10,6 +10,8 @@ export interface PlaylistVideoItem {
   setVideoId?: string;
   title: string;
   channelName: string;
+  channelUrl?: string;
+  channelId?: string;
   durationText: string;
   metaText: string;
   thumbnailUrl: string;
@@ -277,6 +279,30 @@ export async function fetchPlaylistVideos(playlistId: string): Promise<PlaylistV
         : undefined;
     const title = readText(raw.title) || videoId;
     const channelName = readText(raw.shortBylineText);
+    let channelId: string | undefined;
+    let channelUrl: string | undefined;
+    if (isObject(raw.shortBylineText) && Array.isArray(raw.shortBylineText.runs)) {
+      const firstRun = raw.shortBylineText.runs[0];
+      if (isObject(firstRun) && isObject(firstRun.navigationEndpoint)) {
+        const nav = firstRun.navigationEndpoint;
+        if (isObject(nav.browseEndpoint) && typeof nav.browseEndpoint.browseId === 'string') {
+          const bid = nav.browseEndpoint.browseId;
+          if (/^UC[\w-]+$/i.test(bid)) {
+            channelId = bid;
+          }
+        }
+        if (
+          isObject(nav.commandMetadata) &&
+          isObject(nav.commandMetadata.webCommandMetadata) &&
+          typeof nav.commandMetadata.webCommandMetadata.url === 'string' &&
+          nav.commandMetadata.webCommandMetadata.url.length > 0
+        ) {
+          channelUrl = nav.commandMetadata.webCommandMetadata.url;
+        } else if (channelId) {
+          channelUrl = `/channel/${channelId}`;
+        }
+      }
+    }
     const durationText = readText(raw.lengthText);
     const metaText = readText(raw.videoInfo);
 
@@ -294,6 +320,8 @@ export async function fetchPlaylistVideos(playlistId: string): Promise<PlaylistV
       setVideoId,
       title,
       channelName,
+      channelUrl,
+      channelId,
       durationText,
       metaText,
       thumbnailUrl,

@@ -1,4 +1,12 @@
-import { ExtensionSettings } from '../shared/types';
+import { ExtensionSettings, FeedFilterSettings } from '../shared/types';
+import {
+  extractVideoMeta,
+  isShortsSectionElement,
+  shouldHideVideoItem,
+  sortVideoItems,
+  VideoMetaInfo,
+} from './feedFilter';
+import { getCachedSubscribedChannelLookup } from './subscriptionsFetcher';
 import {
   createSupplementShortCard,
   extractShortsFromInitialData,
@@ -19,35 +27,126 @@ function setOrderIfChanged(el: HTMLElement, value: string): void {
 }
 
 /**
- * 通常動画とショート棚等のセクションの並び順（CSS order）を調整し、
- * 指定列数で1行目が途切れないように詰める
+ * グリッドの実効列数を解決する（標準時は YouTube 側の CSS 変数または要素幅から自動判定）
  */
-function rebalanceGridOrder(gridColumns: number): void {
+function resolveEffectiveGridColumns(
+  contents: HTMLElement,
+  explicitColumns: number,
+  sampleVideo?: HTMLElement,
+): number {
+  if (explicitColumns > 0) {
+    return explicitColumns;
+  }
+
+  const readColsVar = (el: Element | null): number => {
+    if (!el) return 0;
+    const raw = getComputedStyle(el).getPropertyValue('--ytd-rich-grid-items-per-row').trim();
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed >= 2 && parsed <= 12 ? parsed : 0;
+  };
+
+  const fromContents = readColsVar(contents);
+  if (fromContents > 0) return fromContents;
+
+  const fromGrid = readColsVar(contents.closest('ytd-rich-grid-renderer'));
+  if (fromGrid > 0) return fromGrid;
+
+  if (sampleVideo) {
+    const contentsWidth = contents.getBoundingClientRect().width;
+    const sampleStyle = getComputedStyle(sampleVideo);
+    const marginX =
+      (Number.parseFloat(sampleStyle.marginLeft) || 0) +
+      (Number.parseFloat(sampleStyle.marginRight) || 0);
+    const outerWidth = sampleVideo.getBoundingClientRect().width + marginX;
+    if (contentsWidth > 0 && outerWidth > 0) {
+      const estimated = Math.floor((contentsWidth + 8) / outerWidth);
+      if (estimated >= 2 && estimated <= 12) {
+        return estimated;
+      }
+    }
+  }
+
+  return 0;
+}
+
+/**
+ * 通常動画とショート棚等のセクションの並び順（CSS order）およびフィルタ表示を調整する
+ */
+function rebalanceGridOrder(gridColumns: number, feedFilter: FeedFilterSettings): void {
+  const root = document.documentElement;
+  const subscribedLookup = getCachedSubscribedChannelLookup();
+
   const contentsList = document.querySelectorAll<HTMLElement>(
     'ytd-rich-grid-renderer > #contents.ytd-rich-grid-renderer',
   );
 
+  let anyReordered = false;
+
   contentsList.forEach((contents) => {
-    const children = Array.from(contents.children) as HTMLElement[];
-    if (gridColumns <= 0) {
-      for (const child of children) {
-        setOrderIfChanged(child, '');
-      }
+    // 登録チャンネル週間ビューが有効なホーム画面では通常グリッド操作をスキップする
+    if (
+      root.dataset.ytcSubWeeklyActive === 'true' &&
+      contents.closest('ytd-browse[page-subtype="home"]')
+    ) {
       return;
     }
 
-    const videos: HTMLElement[] = [];
+    const directChildren = Array.from(contents.children) as HTMLElement[];
+    const items: HTMLElement[] = [];
+    for (const child of directChildren) {
+      const tag = child.tagName.toLowerCase();
+      if (tag === 'ytd-rich-grid-row') {
+        child
+          .querySelectorAll<HTMLElement>(':scope > #contents > ytd-rich-item-renderer, :scope > ytd-rich-item-renderer')
+          .forEach((item) => items.push(item));
+      } else {
+        items.push(child);
+      }
+    }
+
+    const firstVideo = items.find(
+      (child) => child.tagName.toLowerCase() === 'ytd-rich-item-renderer',
+    );
+    const effectiveColumns = resolveEffectiveGridColumns(contents, gridColumns, firstVideo);
+    if (effectiveColumns >= 2) {
+      root.style.setProperty('--ytc-effective-grid-columns', String(effectiveColumns));
+    }
+
+    const shouldReorder = effectiveColumns >= 2 || feedFilter.sortMode !== 'default';
+    if (shouldReorder) {
+      anyReordered = true;
+    }
+
+    const visibleVideos: Array<{ el: HTMLElement; meta: VideoMetaInfo; index: number }> = [];
     const sections: Array<{ el: HTMLElement; targetVideoOffset: number }> = [];
     const continuations: HTMLElement[] = [];
     const others: HTMLElement[] = [];
 
-    for (const child of children) {
+    for (const child of items) {
       const tag = child.tagName.toLowerCase();
       if (tag === 'ytd-rich-item-renderer') {
-        videos.push(child);
+        const meta = extractVideoMeta(child);
+        const hide = shouldHideVideoItem(meta, feedFilter, subscribedLookup);
+        if (hide) {
+          child.dataset.ytcFilteredOut = 'true';
+          setOrderIfChanged(child, '');
+        } else {
+          delete child.dataset.ytcFilteredOut;
+          visibleVideos.push({ el: child, meta, index: visibleVideos.length });
+        }
       } else if (tag === 'ytd-rich-section-renderer') {
-        const aligned = Math.ceil(videos.length / gridColumns) * gridColumns;
-        sections.push({ el: child, targetVideoOffset: aligned });
+        const hideShelf = feedFilter.hideShortsShelf && isShortsSectionElement(child);
+        if (hideShelf) {
+          child.dataset.ytcFilteredOut = 'true';
+          setOrderIfChanged(child, '');
+        } else {
+          delete child.dataset.ytcFilteredOut;
+          const aligned =
+            effectiveColumns >= 2
+              ? Math.ceil(visibleVideos.length / effectiveColumns) * effectiveColumns
+              : visibleVideos.length;
+          sections.push({ el: child, targetVideoOffset: aligned });
+        }
       } else if (tag === 'ytd-continuation-item-renderer') {
         continuations.push(child);
       } else {
@@ -55,22 +154,33 @@ function rebalanceGridOrder(gridColumns: number): void {
       }
     }
 
-    if (videos.length === 0) {
+    if (!shouldReorder) {
+      for (const child of items) {
+        setOrderIfChanged(child, '');
+      }
       return;
     }
 
+    if (visibleVideos.length === 0) {
+      return;
+    }
+
+    const orderedVideos = sortVideoItems(visibleVideos, feedFilter);
     let orderCounter = 1;
     let sectionIdx = 0;
 
-    for (let i = 0; i < videos.length; i++) {
-      while (
-        sectionIdx < sections.length &&
-        sections[sectionIdx].targetVideoOffset <= i
-      ) {
-        setOrderIfChanged(sections[sectionIdx].el, String(orderCounter++));
-        sectionIdx++;
+    for (let i = 0; i < orderedVideos.length; i++) {
+      // 並び替え時はショート棚などのセクションを動画一覧の後ろへ回す
+      if (feedFilter.sortMode === 'default') {
+        while (
+          sectionIdx < sections.length &&
+          sections[sectionIdx].targetVideoOffset <= i
+        ) {
+          setOrderIfChanged(sections[sectionIdx].el, String(orderCounter++));
+          sectionIdx++;
+        }
       }
-      setOrderIfChanged(videos[i], String(orderCounter++));
+      setOrderIfChanged(orderedVideos[i].el, String(orderCounter++));
     }
 
     while (sectionIdx < sections.length) {
@@ -86,6 +196,12 @@ function rebalanceGridOrder(gridColumns: number): void {
       setOrderIfChanged(cont, '999999');
     }
   });
+
+  if (anyReordered) {
+    root.dataset.ytcReordered = 'true';
+  } else {
+    delete root.dataset.ytcReordered;
+  }
 }
 
 interface ShortsShelfInfo {
@@ -124,10 +240,10 @@ function collectShortsShelves(): ShortsShelfInfo[] {
   document
     .querySelectorAll<HTMLAnchorElement>('a[href*="/shorts/"]')
     .forEach((link) => {
-      // 検索結果の個別動画カード（ytd-video-renderer）や左メニュー、ショート再生画面等は除外
+      // 検索結果の個別動画カード（ytd-video-renderer）や左メニュー、通知パネル、ショート再生画面等は除外
       if (
         link.closest(
-          'ytd-video-renderer, ytd-mini-guide-renderer, ytd-guide-renderer, #ytc-custom-page, ytd-shorts, ytd-reel-video-renderer, #shorts-container, #shorts-inner-container, ytd-browse[hidden]',
+          'ytd-video-renderer, ytd-mini-guide-renderer, ytd-guide-renderer, ytd-multi-page-menu-renderer, ytd-notification-renderer, tp-yt-iron-dropdown, ytd-popup-container, #ytc-custom-page, ytd-shorts, ytd-reel-video-renderer, #shorts-container, #shorts-inner-container, ytd-browse[hidden]',
         )
       ) {
         return;
@@ -409,7 +525,7 @@ export function applyLayoutSettings(settings: ExtensionSettings): void {
       grid.style.removeProperty('--ytd-rich-grid-items-per-row');
     });
   }
-  rebalanceGridOrder(settings.gridColumns);
+  rebalanceGridOrder(settings.gridColumns, settings.feedFilter);
 
   applyShortsShelfLayout(settings.shortsColumns);
 }

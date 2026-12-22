@@ -2,8 +2,22 @@ import { loadSubscribedChannels } from './subscriptionsFetcher';
 
 const ACCOUNT_MYPAGE_BTN_CLASS = 'ytc-account-mypage-btn';
 const ACCOUNT_SUBS_BTN_CLASS = 'ytc-account-subs-btn';
+const ACCOUNT_OTHER_BTN_CLASS = 'ytc-account-other-btn';
 const ACCOUNT_MYPAGE_BTN_OPEN_CLASS = 'ytc-account-mypage-btn-open';
 const ACCOUNT_MYPAGE_POPUP_ID = 'ytc-account-mypage-popup';
+
+const OTHER_ICON_SVG = `
+  <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true">
+    <path d="M6 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/>
+  </svg>
+`;
+
+const LINK_ITEM_ICON_SVG = `
+  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="9"/>
+    <path d="M12 8v8M8 12h8"/>
+  </svg>
+`;
 
 const MYPAGE_ICON_SVG = `
   <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true">
@@ -409,7 +423,105 @@ function openSubscriptionsPopup(triggerBtn: HTMLElement, accountMenu: HTMLElemen
 }
 
 /**
- * アカウントメニューの「Google アカウント」の直上に「マイページ」「登録チャンネル」ボタンを挿入する
+ * サイドバーの「その他」セクションから項目一覧を収集する（未取得時はフォールバック）
+ */
+function resolveOtherItems(): MyPageMenuItem[] {
+  const items: MyPageMenuItem[] = [];
+  const seenHrefs = new Set<string>();
+
+  document
+    .querySelectorAll<HTMLAnchorElement>('[data-ytc-hidden-other="true"] a[href]')
+    .forEach((a) => {
+      const href = a.getAttribute('href')?.trim() || '';
+      if (!href || seenHrefs.has(href)) return;
+      const label = (
+        a.querySelector('.title')?.textContent ??
+        a.getAttribute('title') ??
+        a.textContent ??
+        ''
+      ).trim();
+      if (!label) return;
+      seenHrefs.add(href);
+      const isExternal = /^https?:\/\//i.test(href) && !/^https?:\/\/www\.youtube\.com\//i.test(href);
+      items.push({
+        label,
+        href,
+        iconSvg: LINK_ITEM_ICON_SVG,
+        external: isExternal,
+      });
+    });
+
+  if (items.length > 0) return items;
+
+  return [
+    { label: '急上昇', href: '/feed/trending', iconSvg: LINK_ITEM_ICON_SVG },
+    { label: '音楽', href: '/channel/UC-9-kyTW8ZkZNDHQJ6FgpwQ', iconSvg: LINK_ITEM_ICON_SVG },
+    { label: 'ゲーム', href: '/gaming', iconSvg: LINK_ITEM_ICON_SVG },
+    { label: 'ニュース', href: '/channel/UCYfdidRxbB8Qhf0Nx7ioOYw', iconSvg: LINK_ITEM_ICON_SVG },
+    { label: 'スポーツ', href: '/channel/UCEgdi0XIXXZ-qJOFPf4JSKw', iconSvg: LINK_ITEM_ICON_SVG },
+    { label: 'ポッドキャスト', href: '/podcasts', iconSvg: LINK_ITEM_ICON_SVG },
+    { label: 'YouTube Music', href: 'https://music.youtube.com/', iconSvg: LINK_ITEM_ICON_SVG, external: true },
+    { label: 'YouTube Kids', href: 'https://www.youtubekids.com/', iconSvg: LINK_ITEM_ICON_SVG, external: true },
+  ];
+}
+
+/**
+ * 「その他」ポップアップメニューを開く
+ */
+function openOtherPopup(triggerBtn: HTMLElement, accountMenu: HTMLElement): void {
+  closeAccountMyPageMenu();
+  ensureGlobalListeners();
+
+  const popup = document.createElement('div');
+  popup.id = ACCOUNT_MYPAGE_POPUP_ID;
+  popup.setAttribute('role', 'menu');
+  popup.setAttribute('aria-label', 'その他');
+
+  const header = document.createElement('div');
+  header.className = 'ytc-account-mypage-header';
+  header.textContent = 'その他';
+  popup.appendChild(header);
+
+  const list = document.createElement('div');
+  list.className = 'ytc-account-mypage-list';
+
+  for (const item of resolveOtherItems()) {
+    const link = document.createElement('a');
+    link.className = 'ytc-account-mypage-item';
+    link.href = item.href;
+    link.setAttribute('role', 'menuitem');
+    if (item.external) {
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+    }
+    const iconSpan = document.createElement('span');
+    iconSpan.className = 'ytc-account-mypage-item-icon';
+    iconSpan.innerHTML = item.iconSvg;
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'ytc-account-mypage-item-label';
+    labelSpan.textContent = item.label;
+    link.append(iconSpan, labelSpan);
+    link.addEventListener('click', () => {
+      const origin = activeTriggerBtn;
+      closeAccountMyPageMenu();
+      closeParentAccountDropdown(origin);
+    });
+    list.appendChild(link);
+  }
+
+  popup.appendChild(list);
+  document.body.appendChild(popup);
+
+  activePopup = popup;
+  activeTriggerBtn = triggerBtn;
+  triggerBtn.classList.add(ACCOUNT_MYPAGE_BTN_OPEN_CLASS);
+  triggerBtn.setAttribute('aria-expanded', 'true');
+
+  positionPopup(popup, triggerBtn, accountMenu);
+}
+
+/**
+ * アカウントメニューの「Google アカウント」の直上に「マイページ」「登録チャンネル」「その他」ボタンを挿入する
  */
 export function applyAccountMyPageMenu(): void {
   const accountMenu = findAccountMenuRenderer();
@@ -470,8 +582,9 @@ export function applyAccountMyPageMenu(): void {
   }
 
   // 2. 「登録チャンネル」ボタン（「マイページ」直下に未挿入時のみ追加）
-  if (!accountMenu.querySelector(`.${ACCOUNT_SUBS_BTN_CLASS}`)) {
-    const subsBtn = document.createElement('button');
+  let subsBtn = accountMenu.querySelector<HTMLButtonElement>(`.${ACCOUNT_SUBS_BTN_CLASS}`);
+  if (!subsBtn) {
+    subsBtn = document.createElement('button');
     subsBtn.type = 'button';
     subsBtn.className = ACCOUNT_SUBS_BTN_CLASS;
     subsBtn.setAttribute('aria-haspopup', 'menu');
@@ -482,16 +595,43 @@ export function applyAccountMyPageMenu(): void {
       <span class="ytc-account-mypage-btn-chevron">${CHEVRON_RIGHT_SVG}</span>
     `;
 
+    const trigger = subsBtn;
     subsBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (activePopup && activeTriggerBtn === subsBtn) {
+      if (activePopup && activeTriggerBtn === trigger) {
         closeAccountMyPageMenu();
       } else {
-        openSubscriptionsPopup(subsBtn, accountMenu);
+        openSubscriptionsPopup(trigger, accountMenu);
       }
     });
 
     myPageBtn.insertAdjacentElement('afterend', subsBtn);
+  }
+
+  // 3. 「その他」ボタン（「登録チャンネル」直下に未挿入時のみ追加）
+  if (!accountMenu.querySelector(`.${ACCOUNT_OTHER_BTN_CLASS}`)) {
+    const otherBtn = document.createElement('button');
+    otherBtn.type = 'button';
+    otherBtn.className = ACCOUNT_OTHER_BTN_CLASS;
+    otherBtn.setAttribute('aria-haspopup', 'menu');
+    otherBtn.setAttribute('aria-expanded', 'false');
+    otherBtn.innerHTML = `
+      <span class="ytc-account-mypage-btn-icon">${OTHER_ICON_SVG}</span>
+      <span class="ytc-account-mypage-btn-label">その他</span>
+      <span class="ytc-account-mypage-btn-chevron">${CHEVRON_RIGHT_SVG}</span>
+    `;
+
+    otherBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (activePopup && activeTriggerBtn === otherBtn) {
+        closeAccountMyPageMenu();
+      } else {
+        openOtherPopup(otherBtn, accountMenu);
+      }
+    });
+
+    subsBtn.insertAdjacentElement('afterend', otherBtn);
   }
 }

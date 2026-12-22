@@ -1179,7 +1179,12 @@ function ensureSidebarButtons(): void {
         e.stopPropagation();
         openSettingsPage();
       });
-      playlistBtn.insertAdjacentElement('afterend', settingsBtn);
+      const subsSection = guideItems.querySelector<HTMLElement>('#ytc-sidebar-subs-section');
+      if (subsSection) {
+        subsSection.insertAdjacentElement('afterend', settingsBtn);
+      } else {
+        playlistBtn.insertAdjacentElement('afterend', settingsBtn);
+      }
     }
   }
 

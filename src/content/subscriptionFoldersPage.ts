@@ -993,7 +993,7 @@ function renderPage(): void {
   titleWrap.className = 'ytc-sf-title-wrap';
   const title = document.createElement('h1');
   title.className = 'ytc-sf-title';
-  title.textContent = '登録チャンネル';
+  title.textContent = '登録チャンネル整理';
   const statPill = document.createElement('span');
   statPill.className = 'ytc-sf-stat-pill';
   statPill.textContent = `${channelsCache.length} チャンネル · ${sf.folders.length} フォルダ`;
@@ -1001,6 +1001,14 @@ function renderPage(): void {
 
   const topControls = document.createElement('div');
   topControls.className = 'ytc-sf-top-controls';
+
+  const openFeedBtn = document.createElement('button');
+  openFeedBtn.type = 'button';
+  openFeedBtn.className = 'ytc-sf-btn';
+  openFeedBtn.textContent = '動画フィードを見る';
+  openFeedBtn.addEventListener('click', () => {
+    window.dispatchEvent(new CustomEvent('ytc-open-folder-feed', { detail: selectedView }));
+  });
 
   const autoSyncLabel = document.createElement('label');
   autoSyncLabel.className = 'ytc-sf-check-label';
@@ -1051,7 +1059,7 @@ function renderPage(): void {
     void syncWithYouTubeSubscriptions(true);
   });
 
-  topControls.append(autoSyncLabel, removeLabel, applyPresetBtn, syncBtn);
+  topControls.append(openFeedBtn, autoSyncLabel, removeLabel, applyPresetBtn, syncBtn);
   topbar.append(titleWrap, topControls);
   page.appendChild(topbar);
 
@@ -1400,6 +1408,13 @@ function elSpan(className: string, text: string): HTMLSpanElement {
 }
 
 /**
+ * 登録チャンネル整理ページが開いているかどうかを返す
+ */
+export function isSubscriptionFoldersPageOpen(): boolean {
+  return pageOpen;
+}
+
+/**
  * 登録チャンネルフォルダ管理ページを開く
  */
 export function openSubscriptionFoldersPage(): void {
@@ -1410,6 +1425,7 @@ export function openSubscriptionFoldersPage(): void {
   pageOpen = true;
   document.documentElement.dataset.ytcSubFoldersOpen = 'true';
   updateSubSidebarActiveState();
+  window.dispatchEvent(new CustomEvent('ytc-sub-view-changed'));
 
   const page = ensurePageContainer();
   if (page) {
@@ -1437,6 +1453,7 @@ export function closeSubscriptionFoldersPage(): void {
   clearDropHighlights();
   delete document.documentElement.dataset.ytcSubFoldersOpen;
   updateSubSidebarActiveState();
+  window.dispatchEvent(new CustomEvent('ytc-sub-view-changed'));
 
   const page = document.getElementById(SUB_FOLDERS_PAGE_ID);
   if (page) {
@@ -1456,7 +1473,7 @@ export function applySubscriptionFoldersPage(
 
   if (!hookListenerAttached) {
     hookListenerAttached = true;
-    window.addEventListener('ytc-subscriptions-button-click', () => {
+    window.addEventListener('ytc-open-subscription-folders-manage', () => {
       openSubscriptionFoldersPage();
     });
   }

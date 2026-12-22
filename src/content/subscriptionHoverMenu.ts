@@ -525,8 +525,9 @@ export function applySubscriptionHoverMenu(
   latestSettings = settings;
   latestUpdateCallback = onUpdateSettings;
 
+  // ホバーメニューはミニサイドバー専用に限定する（展開サイドバーは埋め込みツリーを使用）
   const entries = document.querySelectorAll<HTMLElement>(
-    'ytd-mini-guide-renderer ytd-mini-guide-entry-renderer[data-ytc-sub-intercepted="true"], ytd-guide-renderer ytd-guide-entry-renderer[data-ytc-sub-intercepted="true"]',
+    'ytd-mini-guide-renderer ytd-mini-guide-entry-renderer[data-ytc-sub-intercepted="true"]',
   );
   entries.forEach((entry) => {
     if (entry.dataset.ytcSubHoverBound === 'true') return;

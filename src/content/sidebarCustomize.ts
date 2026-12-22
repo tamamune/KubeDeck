@@ -24,11 +24,46 @@ export function applySidebarCustomizations(): void {
       }
     });
 
-  // 3. 左サイドバー（ミニ・展開）の「登録チャンネル」の標準クリック動作を無効化する
-  const subEntries = document.querySelectorAll<HTMLElement>(
-    'ytd-mini-guide-renderer ytd-mini-guide-entry-renderer, ytd-guide-renderer ytd-guide-entry-renderer',
+  // 3. 左サイドバーの標準「登録チャンネル」を処理する
+  // - 展開サイドバー：YouTube標準要素は丸ごと非表示にし、KubeDeck独自の「登録チャンネル＋フォルダツリー」へ完全置換する
+  // - ミニサイドバー：標準ボタンのクリックを横取りして動画フィードを開く
+  document
+    .querySelectorAll<HTMLElement>('ytd-guide-renderer ytd-guide-entry-renderer')
+    .forEach((entry) => {
+      if (entry.closest('#ytc-sidebar-subs-section')) return;
+      const link = entry.querySelector<HTMLAnchorElement>('a[href="/feed/subscriptions"]');
+      if (!link) return;
+      const collapsible = entry.closest<HTMLElement>('ytd-guide-collapsible-section-entry-renderer');
+      if (collapsible) {
+        collapsible.dataset.ytcHiddenNativeSubs = 'true';
+      } else {
+        entry.dataset.ytcHiddenNativeSubs = 'true';
+      }
+    });
+
+  // 4. 展開サイドバーの「その他」セクションを非表示にする（アカウントメニューへ移動済み）
+  document
+    .querySelectorAll<HTMLElement>(
+      'ytd-guide-renderer ytd-guide-collapsible-section-entry-renderer, ytd-guide-renderer #sections > ytd-guide-section-renderer:first-of-type > #items > ytd-guide-entry-renderer',
+    )
+    .forEach((el) => {
+      if (el.closest('#ytc-sidebar-subs-section')) return;
+      if (el.dataset.ytcHiddenNativeSubs === 'true' || el.dataset.ytcHiddenMypage === 'true') return;
+      const header =
+        el.tagName.toLowerCase() === 'ytd-guide-collapsible-section-entry-renderer'
+          ? el.querySelector<HTMLElement>('#header-entry, ytd-guide-entry-renderer')
+          : el;
+      const label = (header?.querySelector('.title')?.textContent ?? header?.textContent ?? '').trim();
+      if (/^(?:その他|More)$/i.test(label)) {
+        el.dataset.ytcHiddenOther = 'true';
+      }
+    });
+
+  // 5. ミニサイドバーの「登録チャンネル」の標準クリック動作を無効化する
+  const miniSubEntries = document.querySelectorAll<HTMLElement>(
+    'ytd-mini-guide-renderer ytd-mini-guide-entry-renderer',
   );
-  subEntries.forEach((entry) => {
+  miniSubEntries.forEach((entry) => {
     const link = entry.querySelector<HTMLAnchorElement>('a[href="/feed/subscriptions"]');
     if (!link) return;
     if (entry.dataset.ytcSubIntercepted === 'true') return;

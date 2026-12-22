@@ -19,6 +19,7 @@ import {
   applySubscriptionHoverMenu,
   closeSubscriptionHoverMenu,
 } from './subscriptionHoverMenu';
+import { applySubscriptionSidebarTree } from './subscriptionSidebarTree';
 import {
   getCachedSubscribedChannelLookup,
   loadSubscribedChannels,
@@ -90,6 +91,7 @@ function applyAll(): void {
   applySubscriptionFolderFeedPage(activeSettings, updateSettings);
   syncSettingsModalState(activeSettings, updateSettings);
   applySidebarCustomizations();
+  applySubscriptionSidebarTree(activeSettings, updateSettings);
   applySubscriptionHoverMenu(activeSettings, updateSettings);
   applyHeaderCustomizations(activeSettings.hideCreateButton);
   applyAccountMyPageMenu();
@@ -119,7 +121,7 @@ function isOwnMutation(mutation: MutationRecord): boolean {
   if (!target) return false;
   if (
     target.closest?.(
-      '.ytc-chip-tools, .ytc-supplement-short, [data-ytc-moved-short="true"], .ytc-playlist-toolbar-host, #ytc-custom-page, #ytc-sub-folders-page, #ytc-sub-folder-feed-page, #ytc-sub-hover-menu, #ytc-custom-notifications-section, .ytc-notif-custom-badge, .ytc-sidebar-playlists-entry, .ytc-mini-sidebar-playlists-entry, .ytc-sidebar-settings-entry, .ytc-mini-sidebar-settings-entry, .ytc-pl-menu-popup, .ytc-account-mypage-btn, .ytc-account-subs-btn, #ytc-account-mypage-popup, #ytc-settings-modal-backdrop, #ytc-feed-filter-popover, #ytc-sub-weekly-view, .ytc-quick-pl-btn, .ytc-folder-badge, ytd-video-preview, ytd-video-preview-loader, #video-preview',
+      '.ytc-chip-tools, .ytc-supplement-short, [data-ytc-moved-short="true"], .ytc-playlist-toolbar-host, #ytc-custom-page, #ytc-sub-folders-page, #ytc-sub-folder-feed-page, #ytc-sub-hover-menu, #ytc-sidebar-subs-section, #ytc-sidebar-sub-folders, .ytc-sst-accordion-toggle, #ytc-custom-notifications-section, .ytc-notif-custom-badge, .ytc-sidebar-playlists-entry, .ytc-mini-sidebar-playlists-entry, .ytc-sidebar-settings-entry, .ytc-mini-sidebar-settings-entry, .ytc-pl-menu-popup, .ytc-account-mypage-btn, .ytc-account-subs-btn, .ytc-account-other-btn, #ytc-account-mypage-popup, #ytc-settings-modal-backdrop, #ytc-feed-filter-popover, #ytc-sub-weekly-view, .ytc-quick-pl-btn, .ytc-folder-badge, ytd-video-preview, ytd-video-preview-loader, #video-preview',
     )
   ) {
     return true;

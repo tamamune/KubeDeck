@@ -38,6 +38,7 @@ let pageOpen = false;
 let currentView: FolderFeedView = { kind: 'all' };
 let latestSettings: ExtensionSettings | null = null;
 let closeEventBound = false;
+let openEventsBound = false;
 
 let channelsCache: SubscribedChannelItem[] = [];
 let feedVideosCache: SubscriptionVideoItem[] = [];
@@ -405,7 +406,7 @@ function renderPage(): void {
   const manageBtn = document.createElement('button');
   manageBtn.type = 'button';
   manageBtn.className = 'ytc-sff-btn';
-  manageBtn.textContent = 'フォルダ管理を開く';
+  manageBtn.textContent = 'チャンネル整理';
   manageBtn.addEventListener('click', () => {
     openSubscriptionFoldersPage();
   });
@@ -699,6 +700,13 @@ async function loadFeedAndSupplement(force = false): Promise<void> {
 }
 
 /**
+ * 現在表示中のフォルダ動画フィードのビューを返す（閉じている場合は null）
+ */
+export function getActiveSubscriptionFolderFeedView(): FolderFeedView | null {
+  return pageOpen ? currentView : null;
+}
+
+/**
  * フォルダ別ホーム風動画一覧ページを開く
  */
 export function openSubscriptionFolderFeedPage(view: FolderFeedView): void {
@@ -710,6 +718,7 @@ export function openSubscriptionFolderFeedPage(view: FolderFeedView): void {
   currentView = view;
   pageOpen = true;
   document.documentElement.dataset.ytcSubFolderFeedOpen = 'true';
+  window.dispatchEvent(new CustomEvent('ytc-sub-view-changed'));
 
   const page = ensurePageContainer();
   if (page) {
@@ -732,6 +741,7 @@ export function closeSubscriptionFolderFeedPage(): void {
   fetchingMoreFeed = false;
   loadingSupplemental = false;
   delete document.documentElement.dataset.ytcSubFolderFeedOpen;
+  window.dispatchEvent(new CustomEvent('ytc-sub-view-changed'));
 
   const page = document.getElementById(FOLDER_FEED_PAGE_ID);
   if (page) {
@@ -740,7 +750,7 @@ export function closeSubscriptionFolderFeedPage(): void {
 }
 
 /**
- * 設定を同期し、相互排他用イベントリスナーを登録する
+ * 設定を同期し、相互排他・遷移用イベントリスナーを登録する
  */
 export function applySubscriptionFolderFeedPage(
   settings: ExtensionSettings,
@@ -752,6 +762,21 @@ export function applySubscriptionFolderFeedPage(
     closeEventBound = true;
     window.addEventListener('ytc-close-folder-feed', () => {
       closeSubscriptionFolderFeedPage();
+    });
+  }
+
+  if (!openEventsBound) {
+    openEventsBound = true;
+    window.addEventListener('ytc-subscriptions-button-click', () => {
+      openSubscriptionFolderFeedPage({ kind: 'all' });
+    });
+    window.addEventListener('ytc-open-folder-feed', (e) => {
+      const detail = (e as CustomEvent<FolderFeedView>).detail;
+      if (detail) {
+        openSubscriptionFolderFeedPage(detail);
+      } else {
+        openSubscriptionFolderFeedPage({ kind: 'all' });
+      }
     });
   }
 

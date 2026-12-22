@@ -1341,7 +1341,7 @@ function buildNotificationsTab(): HTMLElement {
   openManageBtn.type = 'button';
   openManageBtn.addEventListener('click', () => {
     closeSettingsModal();
-    window.dispatchEvent(new CustomEvent('ytc-subscriptions-button-click'));
+    window.dispatchEvent(new CustomEvent('ytc-open-subscription-folders-manage'));
   });
   chHead.appendChild(openManageBtn);
   chCard.appendChild(chHead);

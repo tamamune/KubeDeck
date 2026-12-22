@@ -1,0 +1,52 @@
+name: Build and Release Latest
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - '.agent/**'
+      - '.antigravityignore'
+      - 'README.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# 同時実行によるタグ・リリースの競合を防ぐ
+concurrency:
+  group: release-latest
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: リポジトリをチェックアウト
+        uses: actions/checkout@v4
+
+      - name: Node.js をセットアップ
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: 依存関係をインストール
+        run: npm ci
+
+      - name: プロジェクトをビルド
+        run: npm run build
+
+      - name: dist フォルダの中身を ZIP 化
+        run: cd dist && zip -r ../KubeDeck-latest.zip .
+
+      - name: latest タグを最新コミットへ強制更新
+        run: git tag -f latest && git push -f origin latest
+
+      - name: GitHub Releases の最新版を作成・上書き更新
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest Build
+          files: KubeDeck-latest.zip

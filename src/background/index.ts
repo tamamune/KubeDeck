@@ -6,10 +6,16 @@ import {
   initializeDriveSync,
   pullFromDrive,
   pushToDrive,
+  refreshRemoteTimestamp,
   signOutDrive,
   syncNow,
   updateSyncConfig,
 } from './driveSyncService';
+import {
+  translateTextToJapanese,
+  TranslateTextRequest,
+  TranslateTextResponse,
+} from './translateService';
 
 /** YouTubeタブのデフォルト表示倍率（80%） */
 const DEFAULT_YOUTUBE_ZOOM = 0.8;
@@ -79,6 +85,8 @@ async function handleSyncMessage(request: SyncMessageRequest): Promise<SyncMessa
   switch (request.type) {
     case 'KUBEDECK_SYNC_GET_STATUS':
       return { ok: true, snapshot: await getSyncStatusSnapshot() };
+    case 'KUBEDECK_SYNC_REFRESH_REMOTE':
+      return refreshRemoteTimestamp(request.interactive ?? false);
     case 'KUBEDECK_SYNC_UPDATE_CONFIG':
       return updateSyncConfig(request.patch);
     case 'KUBEDECK_SYNC_NOW':
@@ -95,12 +103,151 @@ async function handleSyncMessage(request: SyncMessageRequest): Promise<SyncMessa
   }
 }
 
-chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
+/**
+ * SHA-256 の先頭4文字（16進小文字）を返す（SponsorBlock プライバシー保護ハッシュ検索用）
+ */
+async function sha256Prefix4(input: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  const bytes = new Uint8Array(buf);
+  return Array.from(bytes.slice(0, 2))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+interface SponsorBlockFetchRequest {
+  type: 'KUBEDECK_SPONSORBLOCK_FETCH';
+  videoId: string;
+  categories: string[];
+}
+
+interface SponsorBlockApiSegment {
+  segment: [number, number];
+  UUID: string;
+  category: string;
+  actionType?: string;
+}
+
+/**
+ * SponsorBlock API から指定動画のスキップセグメントを取得する
+ */
+async function fetchSponsorBlockSegments(
+  videoId: string,
+  categories: string[],
+): Promise<
+  | { ok: true; segments: Array<{ uuid: string; start: number; end: number; category: string }> }
+  | { ok: false; error: string }
+> {
+  const trimmedId = videoId.trim();
+  if (!trimmedId || categories.length === 0) {
+    return { ok: true, segments: [] };
+  }
+  try {
+    const prefix = await sha256Prefix4(trimmedId);
+    const params = new URLSearchParams({
+      categories: JSON.stringify(categories),
+    });
+    const res = await fetch(
+      `https://sponsor.ajay.app/api/skipSegments/${prefix}?${params.toString()}`,
+    );
+    if (res.status === 404) {
+      return { ok: true, segments: [] };
+    }
+    if (!res.ok) {
+      return { ok: false, error: `SponsorBlock API エラー (HTTP ${res.status})` };
+    }
+    const data: unknown = await res.json();
+    if (!Array.isArray(data)) {
+      return { ok: true, segments: [] };
+    }
+    const match = data.find(
+      (entry) =>
+        entry &&
+        typeof entry === 'object' &&
+        (entry as { videoID?: unknown }).videoID === trimmedId,
+    ) as { segments?: unknown } | undefined;
+    if (!match || !Array.isArray(match.segments)) {
+      return { ok: true, segments: [] };
+    }
+    const segments: Array<{ uuid: string; start: number; end: number; category: string }> = [];
+    for (const raw of match.segments) {
+      if (!raw || typeof raw !== 'object') continue;
+      const seg = raw as Partial<SponsorBlockApiSegment>;
+      if (
+        !Array.isArray(seg.segment) ||
+        seg.segment.length < 2 ||
+        typeof seg.segment[0] !== 'number' ||
+        typeof seg.segment[1] !== 'number' ||
+        typeof seg.category !== 'string'
+      ) {
+        continue;
+      }
+      if (seg.actionType && seg.actionType !== 'skip' && seg.actionType !== 'mute') {
+        continue;
+      }
+      const start = Math.max(0, seg.segment[0]);
+      const end = Math.max(start, seg.segment[1]);
+      if (end <= start) continue;
+      segments.push({
+        uuid: typeof seg.UUID === 'string' && seg.UUID ? seg.UUID : `${seg.category}-${start}-${end}`,
+        start,
+        end,
+        category: seg.category,
+      });
+    }
+    return { ok: true, segments };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'SponsorBlock データの取得に失敗しました。',
+    };
+  }
+}
+
+chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
   if (!message || typeof message !== 'object' || !('type' in message)) {
     return false;
   }
   const type = (message as { type?: unknown }).type;
   if (typeof type !== 'string' || !type.startsWith('KUBEDECK_')) {
+    return false;
+  }
+
+  // 翻訳リクエストは同期メッセージ処理と独立して処理する
+  if (type === 'KUBEDECK_TRANSLATE_TEXT') {
+    const req = message as TranslateTextRequest;
+    void translateTextToJapanese(typeof req.text === 'string' ? req.text : '')
+      .then((response) => sendResponse(response))
+      .catch((err: unknown) => {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : '翻訳メッセージの処理に失敗しました。',
+        } satisfies TranslateTextResponse);
+      });
+    return true;
+  }
+
+  // SponsorBlock セグメント取得リクエスト
+  if (type === 'KUBEDECK_SPONSORBLOCK_FETCH') {
+    const req = message as SponsorBlockFetchRequest;
+    const videoId = typeof req.videoId === 'string' ? req.videoId : '';
+    const categories = Array.isArray(req.categories)
+      ? req.categories.filter((c): c is string => typeof c === 'string')
+      : [];
+    void fetchSponsorBlockSegments(videoId, categories).then((response) => sendResponse(response));
+    return true;
+  }
+
+  // 就寝時間リマインダー用：現在のタブを閉じる
+  if (type === 'KUBEDECK_CLOSE_CURRENT_TAB') {
+    const tabId = sender.tab?.id;
+    if (typeof tabId === 'number') {
+      void chrome.tabs
+        .remove(tabId)
+        .then(() => sendResponse({ ok: true }))
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
+    sendResponse({ ok: false });
     return false;
   }
 

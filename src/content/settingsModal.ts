@@ -4,20 +4,40 @@ import {
   DRIVE_SYNC_SCOPE,
   DriveSyncStatus,
   EXCLUDED_DATA_CATALOG,
+  formatTimestampDiff,
+  hasTimestampConflict,
   SYNCABLE_SETTINGS_CATALOG,
   SyncMessageRequest,
   SyncMessageResponse,
   SyncStatusSnapshot,
 } from '../shared/syncTypes';
-import { subscribeDriveSyncState } from '../shared/storage';
-import { CollectedTagEntry, DEFAULT_SETTINGS, ExtensionSettings } from '../shared/types';
+import {
+  pruneUnusedTagVideos,
+  subscribeDriveSyncState,
+  trimTagEntries,
+} from '../shared/storage';
+import {
+  CollectedTagEntry,
+  CollectedTagVideo,
+  DEFAULT_SETTINGS,
+  ExtensionSettings,
+  FloatCommentEndBehavior,
+  FloatCommentPosition,
+  MiniPlayerCorner,
+  PlayerSettings,
+  SponsorBlockAction,
+  SponsorBlockCategory,
+  TAG_COLLECTION_MAX_LIMITS,
+  TagCollectionMaxLimit,
+} from '../shared/types';
+import { SPONSORBLOCK_CATEGORY_META } from './player/sponsorBlock';
 import { fetchUserPlaylists, PlaylistSummary } from './playlistFetcher';
 import { getCachedSubscribedChannels } from './subscriptionsFetcher';
 import { getCurrentVideoTags } from './videoTagCollector';
 
 const SETTINGS_MODAL_ID = 'ytc-settings-modal-backdrop';
 
-export type SettingsTab = 'general' | 'notifications' | 'drive' | 'tags' | 'test';
+export type SettingsTab = 'general' | 'player' | 'notifications' | 'drive' | 'tags' | 'test';
 type TagSortBy = 'count' | 'recent' | 'name';
 
 let modalBackdrop: HTMLElement | null = null;
@@ -29,7 +49,8 @@ let syncSnapshot: SyncStatusSnapshot | null = null;
 let clientIdDraft = '';
 let clientIdDirty = false;
 let busy = false;
-let notice: { kind: 'success' | 'error'; text: string } | null = null;
+let notice: { kind: 'success' | 'warning' | 'error'; text: string } | null = null;
+let oauthCardExpanded = false;
 
 let unsubDriveState: (() => void) | null = null;
 let keydownHandler: ((e: KeyboardEvent) => void) | null = null;
@@ -41,6 +62,8 @@ let userPlaylistsError: string | null = null;
 let tagSearchQuery = '';
 let tagSortBy: TagSortBy = 'count';
 let tagNotice: string | null = null;
+let tagVisibleLimit = 100;
+const expandedTagVideos = new Set<string>();
 
 /**
  * 再生リスト一覧を取得して一般設定タブのドロップダウンへ反映する
@@ -125,6 +148,8 @@ function getStatusLabel(status: DriveSyncStatus): string {
       return '同期済み';
     case 'syncing':
       return '同期中...';
+    case 'conflict':
+      return '要確認（日時差あり）';
     case 'error':
       return 'エラー';
     case 'unconfigured':
@@ -189,7 +214,7 @@ function formatSettingPreview(key: string, settings: ExtensionSettings): string 
     case 'showSubscriptionStatusLine':
       return settings.showSubscriptionStatusLine ? '表示' : '非表示';
     case 'tagCollection':
-      return `#${settings.tagCollection.hashtags.length} 件 / タグ ${settings.tagCollection.videoTags.length} 件`;
+      return `${settings.tagCollection.tags.length} / ${settings.tagCollection.maxEntries} 件`;
     case 'customNotifications': {
       const cn = settings.customNotifications;
       if (!cn.enabled) return 'オフ';
@@ -197,6 +222,20 @@ function formatSettingPreview(key: string, settings: ExtensionSettings): string 
     }
     case 'hideCreateButton':
       return settings.hideCreateButton ? '非表示' : '表示';
+    case 'player': {
+      const p = settings.player;
+      const onCount = [
+        p.timestampsEnabled,
+        p.floatComments.enabled,
+        p.subtitleAuto.enabled,
+        p.customEndscreen.enabled,
+        p.sponsorBlock.enabled,
+        p.miniPlayer.enabled,
+        p.bedtimeReminder.enabled,
+        p.breakReminder.enabled,
+      ].filter(Boolean).length;
+      return `${onCount} / 8 機能オン`;
+    }
     default:
       return '-';
   }
@@ -228,7 +267,7 @@ async function runSyncAction(
     if (res.ok) {
       const text = res.message ?? fallbackSuccess;
       if (text) {
-        notice = { kind: 'success', text };
+        notice = { kind: res.conflictDetected ? 'warning' : 'success', text };
       }
     } else {
       notice = {
@@ -252,6 +291,25 @@ async function fetchSyncSnapshot(): Promise<void> {
     if (!clientIdDirty) {
       clientIdDraft = res.snapshot.state.customClientId;
     }
+    renderModalContent();
+
+    const hasOAuth =
+      res.snapshot.hasManifestOAuth || res.snapshot.state.customClientId.trim().length > 0;
+    if (hasOAuth) {
+      // 表示時点の Google Drive 側タイムスタンプを非対話で取得して更新する
+      const refreshed = await sendSyncMessage({
+        type: 'KUBEDECK_SYNC_REFRESH_REMOTE',
+        interactive: false,
+      });
+      if (refreshed.ok && refreshed.snapshot) {
+        syncSnapshot = refreshed.snapshot;
+        if (!clientIdDirty) {
+          clientIdDraft = refreshed.snapshot.state.customClientId;
+        }
+        renderModalContent();
+      }
+    }
+    return;
   } else if (res.error) {
     notice = { kind: 'error', text: res.error };
   }
@@ -414,26 +472,26 @@ function buildGeneralTab(): HTMLElement {
   plCard.append(orderRow, collapseRow);
   container.appendChild(plCard);
 
-  // サムネイル機能カード（直接登録ボタン・登録／未登録ライン）
+  // サムネイル機能カード（「後で見る」ボタン・登録／未登録ライン）
   const thumbCard = el('section', 'ytc-modal-card');
   thumbCard.appendChild(el('h3', 'ytc-modal-card-title', 'サムネイル機能'));
   thumbCard.appendChild(
     el(
       'p',
       'ytc-modal-card-desc',
-      'サムネイル左下の直接登録ボタンと、外側の登録／未登録ライン（緑・オレンジ）を切り替えます。',
+      'サムネイル左下の「後で見る」ボタンと、外側の登録／未登録ライン（緑・オレンジ）を切り替えます。',
     ),
   );
 
-  // 直接登録ボタン ON/OFF
+  // 「後で見る」ボタン ON/OFF
   const quickEnableRow = el('label', 'ytc-modal-toggle-row');
   const quickEnableInfo = el('div', 'ytc-modal-setting-info');
   quickEnableInfo.append(
-    el('div', 'ytc-modal-setting-label', '左下に再生リスト直接登録ボタンを表示'),
+    el('div', 'ytc-modal-setting-label', '左下に「後で見る」ボタンを表示'),
     el(
       'div',
       'ytc-modal-setting-help',
-      'クリック1回で下の指定再生リストへ動画を直接登録します。',
+      'クリック1回で下の指定再生リストへ動画を「後で見る」として追加します。',
     ),
   );
   const quickEnableCheck = document.createElement('input');
@@ -446,11 +504,11 @@ function buildGeneralTab(): HTMLElement {
   quickEnableRow.append(quickEnableInfo, quickEnableCheck);
   thumbCard.appendChild(quickEnableRow);
 
-  // 直接登録先再生リスト選択
+  // 「後で見る」の再生リスト選択
   const targetRow = el('div', 'ytc-modal-setting-row');
   const targetInfo = el('div', 'ytc-modal-setting-info');
   targetInfo.append(
-    el('div', 'ytc-modal-setting-label', '直接登録先の再生リスト'),
+    el('div', 'ytc-modal-setting-label', '後で見る'),
     el(
       'div',
       'ytc-modal-setting-help',
@@ -602,6 +660,105 @@ function buildDriveTab(): HTMLElement {
   );
   statusCard.appendChild(statusHeader);
 
+  const conflict = hasTimestampConflict(state.localUpdatedAt, state.remoteUpdatedAt);
+  const hasBothTimestamps =
+    state.localUpdatedAt > 0 && state.remoteUpdatedAt !== null && state.remoteUpdatedAt > 0;
+  const isRemoteNewer =
+    hasBothTimestamps && (state.remoteUpdatedAt as number) > state.localUpdatedAt;
+  const isLocalNewer =
+    hasBothTimestamps && state.localUpdatedAt > (state.remoteUpdatedAt as number);
+
+  // Google Drive とローカルのタイムスタンプ比較および1時間以上誤差時の操作を1つのパネルに統合
+  const timestampPanel = el(
+    'div',
+    conflict ? 'ytc-modal-timestamp-panel is-conflict' : 'ytc-modal-timestamp-panel',
+  );
+
+  if (conflict && state.remoteUpdatedAt !== null) {
+    const diffText = formatTimestampDiff(Math.abs(state.remoteUpdatedAt - state.localUpdatedAt));
+    const newerText =
+      state.remoteUpdatedAt > state.localUpdatedAt
+        ? 'Google Drive 側のデータの方が新しいです。どちらのデータを採用するか選択してください。'
+        : 'ローカル側のデータの方が新しいです。どちらのデータを採用するか選択してください。';
+
+    const conflictHeader = el('div', 'ytc-modal-conflict-header');
+    conflictHeader.setAttribute('role', 'alert');
+    conflictHeader.appendChild(
+      el(
+        'div',
+        'ytc-modal-conflict-title',
+        `タイムスタンプに1時間以上の差があります（差: 約 ${diffText}）`,
+      ),
+    );
+    conflictHeader.appendChild(el('div', 'ytc-modal-conflict-desc', newerText));
+    timestampPanel.appendChild(conflictHeader);
+  }
+
+  const timestampColumns = el('div', 'ytc-modal-timestamp-columns');
+
+  const createTimestampColumn = (options: {
+    label: string;
+    value: string;
+    isNewer: boolean;
+    buttonLabel?: string;
+    isPrimaryButton?: boolean;
+    onAction?: () => void;
+  }) => {
+    const col = el(
+      'div',
+      options.isNewer ? 'ytc-modal-timestamp-col is-newer' : 'ytc-modal-timestamp-col',
+    );
+    const head = el('div', 'ytc-modal-timestamp-col-head');
+    head.appendChild(el('span', 'ytc-modal-timestamp-label', options.label));
+    if (options.isNewer) {
+      head.appendChild(el('span', 'ytc-modal-newer-badge', '新しい'));
+    }
+    col.appendChild(head);
+    col.appendChild(el('div', 'ytc-modal-timestamp-value', options.value));
+
+    if (conflict && options.buttonLabel && options.onAction) {
+      const btn = el(
+        'button',
+        options.isPrimaryButton
+          ? 'ytc-modal-btn is-primary ytc-modal-timestamp-btn'
+          : 'ytc-modal-btn ytc-modal-timestamp-btn',
+        options.buttonLabel,
+      );
+      btn.type = 'button';
+      btn.disabled = busy || !hasOAuthConfigured;
+      btn.addEventListener('click', options.onAction);
+      col.appendChild(btn);
+    }
+
+    return col;
+  };
+
+  timestampColumns.append(
+    createTimestampColumn({
+      label: 'Google Drive 最終更新',
+      value: formatDateTime(state.remoteUpdatedAt),
+      isNewer: isRemoteNewer,
+      buttonLabel: 'Google Drive からダウンロード',
+      isPrimaryButton: isRemoteNewer,
+      onAction: () => {
+        void runSyncAction({ type: 'KUBEDECK_SYNC_PULL', interactive: true });
+      },
+    }),
+    createTimestampColumn({
+      label: 'ローカル最終更新',
+      value: formatDateTime(state.localUpdatedAt),
+      isNewer: isLocalNewer,
+      buttonLabel: 'ローカルからアップロード',
+      isPrimaryButton: isLocalNewer,
+      onAction: () => {
+        void runSyncAction({ type: 'KUBEDECK_SYNC_PUSH', interactive: true });
+      },
+    }),
+  );
+
+  timestampPanel.appendChild(timestampColumns);
+  statusCard.appendChild(timestampPanel);
+
   const metaGrid = el('div', 'ytc-modal-meta-grid');
   const addMeta = (label: string, value: string, isCode = false) => {
     const item = el('div', 'ytc-modal-meta-item');
@@ -618,7 +775,6 @@ function buildDriveTab(): HTMLElement {
     metaGrid.appendChild(item);
   };
   addMeta('最終同期日時', formatDateTime(state.lastSyncedAt));
-  addMeta('ローカル最終更新', formatDateTime(state.localUpdatedAt));
   addMeta('Drive 上の保存先', DRIVE_SYNC_FILE_NAME, true);
   statusCard.appendChild(metaGrid);
 
@@ -706,88 +862,6 @@ function buildDriveTab(): HTMLElement {
   statusCard.appendChild(btnRow);
   container.appendChild(statusCard);
 
-  // OAuth 2.0 接続設定カード
-  const oauthCard = el('section', 'ytc-modal-card');
-  oauthCard.appendChild(el('h3', 'ytc-modal-card-title', 'OAuth 2.0 接続設定'));
-
-  if (hasManifestOAuth) {
-    const p = el('p', 'ytc-modal-card-desc');
-    p.append(
-      el('code', 'ytc-modal-code', 'manifest.json'),
-      ' の ',
-      el('code', 'ytc-modal-code', 'oauth2.client_id'),
-      ' が設定されているため、Chrome 拡張機能の標準認証を使用します。',
-    );
-    oauthCard.appendChild(p);
-  } else {
-    const desc = el('p', 'ytc-modal-card-desc');
-    desc.append(
-      'Google Drive のアプリ専用領域（',
-      el('code', 'ytc-modal-code', DRIVE_SYNC_SCOPE),
-      '）のみにアクセスします。マイドライブ内の通常ファイルには一切アクセスしません。',
-    );
-    oauthCard.appendChild(desc);
-
-    const clientField = el('div', 'ytc-modal-field');
-    clientField.appendChild(
-      el('label', 'ytc-modal-field-label', 'OAuth 2.0 クライアント ID（ウェブアプリケーション）'),
-    );
-    const clientInputRow = el('div', 'ytc-modal-input-row');
-    const clientInput = document.createElement('input');
-    clientInput.type = 'text';
-    clientInput.className = 'ytc-modal-input';
-    clientInput.id = 'ytc-modal-client-id-input';
-    clientInput.placeholder = '1234567890-xxxx.apps.googleusercontent.com';
-    clientInput.value = clientIdDraft;
-    clientInput.disabled = busy;
-    clientInput.addEventListener('input', () => {
-      clientIdDraft = clientInput.value;
-      clientIdDirty = true;
-    });
-    const saveClientBtn = el('button', 'ytc-modal-btn is-primary', '保存');
-    saveClientBtn.type = 'button';
-    saveClientBtn.disabled = busy;
-    saveClientBtn.addEventListener('click', () => {
-      void runSyncAction(
-        {
-          type: 'KUBEDECK_SYNC_UPDATE_CONFIG',
-          patch: { customClientId: clientIdDraft },
-        },
-        'クライアント ID を保存しました。',
-      );
-    });
-    clientInputRow.append(clientInput, saveClientBtn);
-    clientField.appendChild(clientInputRow);
-    oauthCard.appendChild(clientField);
-
-    const redirectField = el('div', 'ytc-modal-field');
-    redirectField.appendChild(el('span', 'ytc-modal-field-label', '承認済みリダイレクト URI'));
-    const redirectRow = el('div', 'ytc-modal-input-row');
-    const redirectInput = document.createElement('input');
-    redirectInput.type = 'text';
-    redirectInput.className = 'ytc-modal-input';
-    redirectInput.value = redirectUri;
-    redirectInput.readOnly = true;
-    const copyBtn = el('button', 'ytc-modal-btn', 'コピー');
-    copyBtn.type = 'button';
-    copyBtn.addEventListener('click', () => {
-      void navigator.clipboard
-        .writeText(redirectUri)
-        .then(() => {
-          notice = { kind: 'success', text: 'リダイレクト URI をコピーしました。' };
-          renderModalContent();
-        })
-        .catch(() => {
-          notice = { kind: 'error', text: 'コピーに失敗しました。手動で選択してコピーしてください。' };
-          renderModalContent();
-        });
-    });
-    redirectRow.append(redirectInput, copyBtn);
-    redirectField.appendChild(redirectRow);
-    oauthCard.appendChild(redirectField);
-  }
-  container.appendChild(oauthCard);
-
   // 共有される設定カード
   const syncListCard = el('section', 'ytc-modal-card');
   syncListCard.appendChild(el('h3', 'ytc-modal-card-title', 'Google Drive で共有する設定'));
@@ -819,16 +893,121 @@ function buildDriveTab(): HTMLElement {
   excludeCard.appendChild(excludeUl);
   container.appendChild(excludeCard);
 
+  // OAuth 2.0 接続設定カード（普段使わないためデフォルト折りたたみ・最下部に配置）
+  const oauthCard = document.createElement('details');
+  oauthCard.className = 'ytc-modal-card ytc-modal-card-collapsible';
+  oauthCard.open = oauthCardExpanded;
+  oauthCard.addEventListener('toggle', () => {
+    oauthCardExpanded = oauthCard.open;
+  });
+
+  const oauthSummary = document.createElement('summary');
+  oauthSummary.className = 'ytc-modal-card-summary';
+  const oauthChevron = el('span', 'ytc-modal-card-chevron', '▾');
+  oauthChevron.setAttribute('aria-hidden', 'true');
+  oauthSummary.append(el('h3', 'ytc-modal-card-title', 'OAuth 2.0 接続設定'), oauthChevron);
+  oauthCard.appendChild(oauthSummary);
+
+  const oauthBody = el('div', 'ytc-modal-card-collapsible-body');
+
+  if (hasManifestOAuth) {
+    const p = el('p', 'ytc-modal-card-desc');
+    p.append(
+      el('code', 'ytc-modal-code', 'manifest.json'),
+      ' の ',
+      el('code', 'ytc-modal-code', 'oauth2.client_id'),
+      ' が設定されているため、Chrome 拡張機能の標準認証を使用します。',
+    );
+    oauthBody.appendChild(p);
+  } else {
+    const desc = el('p', 'ytc-modal-card-desc');
+    desc.append(
+      'Google Drive のアプリ専用領域（',
+      el('code', 'ytc-modal-code', DRIVE_SYNC_SCOPE),
+      '）のみにアクセスします。マイドライブ内の通常ファイルには一切アクセスしません。',
+    );
+    oauthBody.appendChild(desc);
+
+    const clientField = el('div', 'ytc-modal-field');
+    clientField.appendChild(
+      el('label', 'ytc-modal-field-label', 'OAuth 2.0 クライアント ID（ウェブアプリケーション）'),
+    );
+    const clientInputRow = el('div', 'ytc-modal-input-row');
+    const clientInput = document.createElement('input');
+    clientInput.type = 'text';
+    clientInput.className = 'ytc-modal-input';
+    clientInput.id = 'ytc-modal-client-id-input';
+    clientInput.placeholder = '1234567890-xxxx.apps.googleusercontent.com';
+    clientInput.value = clientIdDraft;
+    clientInput.disabled = busy;
+    clientInput.addEventListener('input', () => {
+      clientIdDraft = clientInput.value;
+      clientIdDirty = true;
+    });
+    const saveClientBtn = el('button', 'ytc-modal-btn is-primary', '保存');
+    saveClientBtn.type = 'button';
+    saveClientBtn.disabled = busy;
+    saveClientBtn.addEventListener('click', () => {
+      void runSyncAction(
+        {
+          type: 'KUBEDECK_SYNC_UPDATE_CONFIG',
+          patch: { customClientId: clientIdDraft },
+        },
+        'クライアント ID を保存しました。',
+      );
+    });
+    clientInputRow.append(clientInput, saveClientBtn);
+    clientField.appendChild(clientInputRow);
+    oauthBody.appendChild(clientField);
+
+    const redirectField = el('div', 'ytc-modal-field');
+    redirectField.appendChild(el('span', 'ytc-modal-field-label', '承認済みリダイレクト URI'));
+    const redirectRow = el('div', 'ytc-modal-input-row');
+    const redirectInput = document.createElement('input');
+    redirectInput.type = 'text';
+    redirectInput.className = 'ytc-modal-input';
+    redirectInput.value = redirectUri;
+    redirectInput.readOnly = true;
+    const copyBtn = el('button', 'ytc-modal-btn', 'コピー');
+    copyBtn.type = 'button';
+    copyBtn.addEventListener('click', () => {
+      void navigator.clipboard
+        .writeText(redirectUri)
+        .then(() => {
+          notice = { kind: 'success', text: 'リダイレクト URI をコピーしました。' };
+          renderModalContent();
+        })
+        .catch(() => {
+          notice = { kind: 'error', text: 'コピーに失敗しました。手動で選択してコピーしてください。' };
+          renderModalContent();
+        });
+    });
+    redirectRow.append(redirectInput, copyBtn);
+    redirectField.appendChild(redirectRow);
+    oauthBody.appendChild(redirectField);
+  }
+  oauthCard.appendChild(oauthBody);
+  container.appendChild(oauthCard);
+
   return container;
 }
 
 /**
- * タグ一覧を検索・ソート（ピン留め優先）して返す
+ * 統合タグ一覧をタグ名・使用動画タイトルで検索し、ソート（ピン留め優先）して返す
  */
-function filterAndSortTags(entries: CollectedTagEntry[]): CollectedTagEntry[] {
+function filterAndSortTags(
+  entries: CollectedTagEntry[],
+  videos: Record<string, CollectedTagVideo>,
+): CollectedTagEntry[] {
   const q = tagSearchQuery.trim().toLowerCase();
   const filtered = q
-    ? entries.filter((item) => item.tag.toLowerCase().includes(q))
+    ? entries.filter((item) => {
+        if (item.tag.toLowerCase().includes(q)) return true;
+        return item.videoIds.some((vid) => {
+          const title = videos[vid]?.title ?? '';
+          return title.toLowerCase().includes(q);
+        });
+      })
     : [...entries];
 
   filtered.sort((a, b) => {
@@ -864,116 +1043,45 @@ function copyTagsToClipboard(text: string, label: string): void {
 }
 
 /**
- * タグ種別（ハッシュタグ／バックタグ）の管理カードを構築する
+ * 統合タグ一覧カードを構築する（使用動画リンク付き・全コピー／全削除／手動追加なし）
  */
-function buildTagManageCard(
-  kind: 'hashtags' | 'videoTags',
-  titleText: string,
-  placeholder: string,
-  inputId: string,
-): HTMLElement {
+function buildUnifiedTagListCard(): HTMLElement {
   const tc = latestSettings.tagCollection;
-  const rawList = tc[kind];
-  const list = filterAndSortTags(rawList);
+  const rawList = tc.tags;
+  const list = filterAndSortTags(rawList, tc.videos);
 
   const card = el('section', 'ytc-modal-card');
   const head = el('div', 'ytc-modal-card-header-row');
   const titleWrap = el('div', 'ytc-modal-tag-title-wrap');
   titleWrap.append(
-    el('h3', 'ytc-modal-card-title', titleText),
-    el('span', 'ytc-modal-catalog-val', `${rawList.length} 件`),
+    el('h3', 'ytc-modal-card-title', '収集済みタグ（ハッシュタグ・バックタグ）'),
+    el('span', 'ytc-modal-catalog-val', `${rawList.length} / ${tc.maxEntries} 件`),
   );
-
-  const headActions = el('div', 'ytc-modal-tag-head-actions');
-  const copyAllBtn = el('button', 'ytc-modal-btn', '全コピー');
-  copyAllBtn.type = 'button';
-  copyAllBtn.disabled = rawList.length === 0;
-  copyAllBtn.addEventListener('click', () => {
-    const joined =
-      kind === 'hashtags'
-        ? list.map((e) => e.tag).join(' ')
-        : list.map((e) => e.tag).join(', ');
-    copyTagsToClipboard(joined, titleText);
-  });
-
-  const clearBtn = el('button', 'ytc-modal-btn is-danger', '全削除');
-  clearBtn.type = 'button';
-  clearBtn.disabled = rawList.length === 0;
-  clearBtn.addEventListener('click', () => {
-    if (!window.confirm(`${titleText}（${rawList.length} 件）をすべて削除しますか？`)) return;
-    latestUpdateCallback?.({
-      tagCollection: {
-        ...tc,
-        [kind]: [],
-      },
-    });
-  });
-
-  headActions.append(copyAllBtn, clearBtn);
-  head.append(titleWrap, headActions);
+  head.appendChild(titleWrap);
   card.appendChild(head);
 
-  // 手動追加フォーム
-  const addRow = el('div', 'ytc-modal-input-row');
-  addRow.style.marginBottom = '10px';
-  const addInput = document.createElement('input');
-  addInput.id = inputId;
-  addInput.type = 'text';
-  addInput.className = 'ytc-modal-input';
-  addInput.placeholder = placeholder;
-
-  const submitAdd = () => {
-    const raw = addInput.value.trim();
-    if (!raw) return;
-    const normalized =
-      kind === 'hashtags' ? (raw.startsWith('#') ? raw : `#${raw}`) : raw;
-    if (rawList.some((e) => e.tag.toLowerCase() === normalized.toLowerCase())) {
-      addInput.value = '';
-      return;
-    }
-    const nextList: CollectedTagEntry[] = [
-      { tag: normalized, count: 1, lastSeenAt: Date.now(), pinned: true },
-      ...rawList,
-    ];
-    addInput.value = '';
-    latestUpdateCallback?.({
-      tagCollection: {
-        ...tc,
-        [kind]: nextList,
-      },
-    });
-  };
-  const addBtn = el('button', 'ytc-modal-btn is-primary', '追加');
-  addBtn.type = 'button';
-  addBtn.addEventListener('click', submitAdd);
-  addInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      submitAdd();
-    }
-  });
-  addRow.append(addInput, addBtn);
-  card.appendChild(addRow);
-
-  // タグチップ一覧
-  const chipWrap = el('div', 'ytc-modal-tag-grid');
+  const listWrap = el('div', 'ytc-modal-tag-list');
   if (list.length === 0) {
-    chipWrap.appendChild(
+    listWrap.appendChild(
       el(
         'span',
         'ytc-modal-card-desc',
         tagSearchQuery.trim()
-          ? '一致するタグは見つかりませんでした。'
+          ? '一致するタグ・動画は見つかりませんでした。'
           : 'まだ収集されたタグがありません。動画を再生すると自動で追加されます。',
       ),
     );
   } else {
-    for (const entry of list) {
-      const chip = el('div', `ytc-modal-tag-chip${entry.pinned ? ' is-pinned' : ''}`);
+    const visibleItems = list.slice(0, tagVisibleLimit);
+    for (const entry of visibleItems) {
+      const row = el('div', `ytc-modal-tag-row${entry.pinned ? ' is-pinned' : ''}`);
+
+      const rowHead = el('div', 'ytc-modal-tag-row-head');
+      const mainGroup = el('div', 'ytc-modal-tag-row-main');
 
       const pinBtn = el('button', 'ytc-modal-tag-chip-btn', entry.pinned ? '★' : '☆');
       pinBtn.type = 'button';
-      pinBtn.title = entry.pinned ? 'ピン留め解除' : 'ピン留め';
+      pinBtn.title = entry.pinned ? 'ピン留め解除' : 'ピン留め（上限超過時も削除対象外）';
       pinBtn.addEventListener('click', () => {
         const nextList = rawList.map((e) =>
           e.tag === entry.tag ? { ...e, pinned: !e.pinned } : e,
@@ -981,7 +1089,7 @@ function buildTagManageCard(
         latestUpdateCallback?.({
           tagCollection: {
             ...tc,
-            [kind]: nextList,
+            tags: nextList,
           },
         });
       });
@@ -993,36 +1101,98 @@ function buildTagManageCard(
         copyTagsToClipboard(entry.tag, `「${entry.tag}」`);
       });
 
-      const countSpan = el('span', 'ytc-modal-tag-chip-count', String(entry.count));
+      const countSpan = el('span', 'ytc-modal-tag-chip-count', `${entry.count}回`);
+      mainGroup.append(pinBtn, labelBtn, countSpan);
 
+      const actionGroup = el('div', 'ytc-modal-tag-row-actions');
       const searchLink = document.createElement('a');
       searchLink.className = 'ytc-modal-tag-chip-btn';
       searchLink.textContent = '⌕';
       searchLink.title = 'YouTube で検索';
-      searchLink.href =
-        kind === 'hashtags'
-          ? `/hashtag/${encodeURIComponent(entry.tag.replace(/^#/, ''))}`
-          : `/results?search_query=${encodeURIComponent(entry.tag)}`;
+      searchLink.href = `/results?search_query=${encodeURIComponent(entry.tag)}`;
       searchLink.addEventListener('click', () => closeSettingsModal());
 
       const delBtn = el('button', 'ytc-modal-tag-chip-btn is-danger', '×');
       delBtn.type = 'button';
-      delBtn.title = '削除';
+      delBtn.title = 'このタグを削除';
       delBtn.addEventListener('click', () => {
-        const nextList = rawList.filter((e) => e.tag !== entry.tag);
+        const nextTags = rawList.filter((e) => e.tag !== entry.tag);
+        const nextVideos = pruneUnusedTagVideos(nextTags, tc.videos);
+        expandedTagVideos.delete(entry.tag.toLowerCase());
         latestUpdateCallback?.({
           tagCollection: {
             ...tc,
-            [kind]: nextList,
+            tags: nextTags,
+            videos: nextVideos,
           },
         });
       });
+      actionGroup.append(searchLink, delBtn);
 
-      chip.append(pinBtn, labelBtn, countSpan, searchLink, delBtn);
-      chipWrap.appendChild(chip);
+      rowHead.append(mainGroup, actionGroup);
+      row.appendChild(rowHead);
+
+      // 使用動画リンク一覧
+      const videosWrap = el('div', 'ytc-modal-tag-videos');
+      const videoIds = Array.isArray(entry.videoIds) ? entry.videoIds : [];
+      if (videoIds.length === 0) {
+        videosWrap.appendChild(el('span', 'ytc-modal-tag-video-empty', '使用動画の記録なし'));
+      } else {
+        const expandKey = entry.tag.toLowerCase();
+        const isExpanded = expandedTagVideos.has(expandKey);
+        const shownIds = isExpanded ? videoIds : videoIds.slice(0, 3);
+
+        for (const vid of shownIds) {
+          const title = tc.videos[vid]?.title || vid;
+          const link = document.createElement('a');
+          link.className = 'ytc-modal-tag-video-link';
+          link.href = `/watch?v=${encodeURIComponent(vid)}`;
+          link.textContent = title;
+          link.title = title;
+          link.addEventListener('click', () => closeSettingsModal());
+          videosWrap.appendChild(link);
+        }
+
+        if (videoIds.length > 3) {
+          const moreBtn = el(
+            'button',
+            'ytc-modal-tag-video-more',
+            isExpanded ? '折りたたむ' : `他 ${videoIds.length - 3} 件の動画を表示`,
+          );
+          moreBtn.type = 'button';
+          moreBtn.addEventListener('click', () => {
+            if (expandedTagVideos.has(expandKey)) {
+              expandedTagVideos.delete(expandKey);
+            } else {
+              expandedTagVideos.add(expandKey);
+            }
+            renderModalContent();
+          });
+          videosWrap.appendChild(moreBtn);
+        }
+      }
+
+      row.appendChild(videosWrap);
+      listWrap.appendChild(row);
+    }
+
+    if (list.length > tagVisibleLimit) {
+      const remain = list.length - tagVisibleLimit;
+      const loadMoreBtn = el(
+        'button',
+        'ytc-modal-btn ytc-modal-tag-load-more',
+        `さらに表示（残り ${remain} 件）`,
+      );
+      loadMoreBtn.type = 'button';
+      loadMoreBtn.addEventListener('click', () => {
+        tagVisibleLimit += 100;
+        renderModalContent();
+      });
+      listWrap.appendChild(loadMoreBtn);
     }
   }
-  card.appendChild(chipWrap);
+
+  card.appendChild(listWrap);
   return card;
 }
 
@@ -1038,18 +1208,18 @@ function buildTagsTab(): HTMLElement {
     container.appendChild(banner);
   }
 
-  // 自動取得＆検索・並び替えバー
+  // 自動取得・保存上限・検索・並び替えバー
   const controlCard = el('section', 'ytc-modal-card');
   const autoRow = el('label', 'ytc-modal-toggle-row');
   autoRow.style.borderTop = 'none';
   autoRow.style.paddingTop = '0';
   const autoInfo = el('div', 'ytc-modal-setting-info');
   autoInfo.append(
-    el('div', 'ytc-modal-setting-label', '動画再生時にハッシュタグ・バックタグを自動取得する'),
+    el('div', 'ytc-modal-setting-label', '動画再生時にタグを自動取得する'),
     el(
       'div',
       'ytc-modal-setting-help',
-      '動画ページを開くと、概要欄の #ハッシュタグ と裏側のタグ（keywords）を自動で蓄積します（Google Drive 同期対象）。',
+      '動画ページを開くと、概要欄のハッシュタグと裏側のバックタグをまとめて自動蓄積し、使用動画と紐づけます（Google Drive 同期対象）。',
     ),
   );
   const autoCheck = document.createElement('input');
@@ -1067,16 +1237,54 @@ function buildTagsTab(): HTMLElement {
   autoRow.append(autoInfo, autoCheck);
   controlCard.appendChild(autoRow);
 
+  // 保存上限セレクト（1,000〜5,000件）
+  const limitRow = el('div', 'ytc-modal-toggle-row');
+  const limitInfo = el('div', 'ytc-modal-setting-info');
+  limitInfo.append(
+    el('div', 'ytc-modal-setting-label', 'タグの保存上限（超過時は古いものから削除）'),
+    el(
+      'div',
+      'ytc-modal-setting-help',
+      'ピン留め済みのタグを優先して保持し、上限を超えた場合は最終取得日時が古いタグから自動削除します。',
+    ),
+  );
+  const limitSelect = document.createElement('select');
+  limitSelect.className = 'ytc-modal-input';
+  limitSelect.style.flex = '0 0 130px';
+  for (const limit of TAG_COLLECTION_MAX_LIMITS) {
+    const opt = document.createElement('option');
+    opt.value = String(limit);
+    opt.textContent = `${limit.toLocaleString()} 件`;
+    if (limit === tc.maxEntries) opt.selected = true;
+    limitSelect.appendChild(opt);
+  }
+  limitSelect.addEventListener('change', () => {
+    const nextMax = Number(limitSelect.value) as TagCollectionMaxLimit;
+    const nextTags = trimTagEntries(tc.tags, nextMax);
+    const nextVideos = pruneUnusedTagVideos(nextTags, tc.videos);
+    latestUpdateCallback?.({
+      tagCollection: {
+        ...tc,
+        maxEntries: nextMax,
+        tags: nextTags,
+        videos: nextVideos,
+      },
+    });
+  });
+  limitRow.append(limitInfo, limitSelect);
+  controlCard.appendChild(limitRow);
+
   const filterRow = el('div', 'ytc-modal-input-row');
   filterRow.style.marginTop = '10px';
   const searchInput = document.createElement('input');
   searchInput.id = 'ytc-modal-tag-search-input';
   searchInput.type = 'search';
   searchInput.className = 'ytc-modal-input';
-  searchInput.placeholder = 'タグ・ハッシュタグを検索...';
+  searchInput.placeholder = 'タグ・動画タイトルを検索...';
   searchInput.value = tagSearchQuery;
   searchInput.addEventListener('input', () => {
     tagSearchQuery = searchInput.value;
+    tagVisibleLimit = 100;
     renderModalContent();
   });
 
@@ -1097,6 +1305,7 @@ function buildTagsTab(): HTMLElement {
   }
   sortSelect.addEventListener('change', () => {
     tagSortBy = sortSelect.value as TagSortBy;
+    tagVisibleLimit = 100;
     renderModalContent();
   });
 
@@ -1104,62 +1313,36 @@ function buildTagsTab(): HTMLElement {
   controlCard.appendChild(filterRow);
   container.appendChild(controlCard);
 
-  // 現在再生中の動画から取得したタグ
+  // 現在再生中の動画から取得したタグ（統合表示・一括コピーなし）
   const current = getCurrentVideoTags();
   if (current) {
     const currentCard = el('section', 'ytc-modal-card');
     currentCard.appendChild(el('h3', 'ytc-modal-card-title', '現在再生中の動画'));
     currentCard.appendChild(el('p', 'ytc-modal-card-desc', current.title || current.videoId));
 
-    const addPreviewGroup = (label: string, items: string[], sep: string) => {
-      const group = el('div', 'ytc-modal-current-tag-group');
-      const gHead = el('div', 'ytc-modal-card-header-row');
-      gHead.appendChild(el('span', 'ytc-modal-field-label', `${label} (${items.length})`));
-      if (items.length > 0) {
-        const cpBtn = el('button', 'ytc-modal-btn', 'コピー');
-        cpBtn.type = 'button';
-        cpBtn.addEventListener('click', () => copyTagsToClipboard(items.join(sep), label));
-        gHead.appendChild(cpBtn);
+    const group = el('div', 'ytc-modal-current-tag-group');
+    const gHead = el('div', 'ytc-modal-card-header-row');
+    gHead.appendChild(el('span', 'ytc-modal-field-label', `取得タグ (${current.tags.length})`));
+    group.appendChild(gHead);
+    const wrap = el('div', 'ytc-modal-tag-grid');
+    if (current.tags.length === 0) {
+      wrap.appendChild(el('span', 'ytc-modal-card-desc', 'なし'));
+    } else {
+      for (const t of current.tags) {
+        const chip = el('button', 'ytc-modal-tag-chip is-readonly', t);
+        chip.type = 'button';
+        chip.title = 'クリックでコピー';
+        chip.addEventListener('click', () => copyTagsToClipboard(t, `「${t}」`));
+        wrap.appendChild(chip);
       }
-      group.appendChild(gHead);
-      const wrap = el('div', 'ytc-modal-tag-grid');
-      if (items.length === 0) {
-        wrap.appendChild(el('span', 'ytc-modal-card-desc', 'なし'));
-      } else {
-        for (const t of items) {
-          const chip = el('button', 'ytc-modal-tag-chip is-readonly', t);
-          chip.type = 'button';
-          chip.title = 'クリックでコピー';
-          chip.addEventListener('click', () => copyTagsToClipboard(t, `「${t}」`));
-          wrap.appendChild(chip);
-        }
-      }
-      group.appendChild(wrap);
-      currentCard.appendChild(group);
-    };
-
-    addPreviewGroup('#ハッシュタグ', current.hashtags, ' ');
-    addPreviewGroup('動画タグ（バックタグ）', current.videoTags, ', ');
+    }
+    group.appendChild(wrap);
+    currentCard.appendChild(group);
     container.appendChild(currentCard);
   }
 
-  // ハッシュタグ・バックタグ管理カード
-  container.appendChild(
-    buildTagManageCard(
-      'hashtags',
-      'ハッシュタグ（概要欄）',
-      '手動追加（例: #ゲーム実況）',
-      'ytc-modal-add-hashtag-input',
-    ),
-  );
-  container.appendChild(
-    buildTagManageCard(
-      'videoTags',
-      '動画タグ（バックタグ）',
-      '手動追加（例: レビュー）',
-      'ytc-modal-add-videotag-input',
-    ),
-  );
+  // ハッシュタグ・バックタグ統合管理カード（使用動画一覧付き）
+  container.appendChild(buildUnifiedTagListCard());
 
   return container;
 }
@@ -1396,6 +1579,455 @@ function buildNotificationsTab(): HTMLElement {
 }
 
 /**
+ * プレイヤー設定を部分更新する
+ */
+function updatePlayerSettings(patch: Partial<PlayerSettings>): void {
+  if (!latestUpdateCallback) return;
+  latestUpdateCallback({
+    player: {
+      ...latestSettings.player,
+      ...patch,
+    },
+  });
+}
+
+/**
+ * プレイヤータブ用のON/OFFトグル行を作成する
+ */
+function createPlayerToggleRow(
+  label: string,
+  desc: string,
+  checked: boolean,
+  onChange: (next: boolean) => void,
+): HTMLElement {
+  const row = el('div', 'ytc-player-setting-row');
+  const meta = el('div', 'ytc-player-setting-meta');
+  meta.append(el('div', 'ytc-player-setting-label', label), el('div', 'ytc-player-setting-desc', desc));
+
+  const toggle = el('label', 'ytc-player-switch');
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.checked = checked;
+  input.addEventListener('change', () => onChange(input.checked));
+  const slider = el('span', 'ytc-player-switch-slider');
+  toggle.append(input, slider);
+
+  row.append(meta, toggle);
+  return row;
+}
+
+/**
+ * 「プレイヤー」タブの内容を構築する
+ */
+function buildPlayerTab(): HTMLElement {
+  const container = el('div', 'ytc-modal-stack');
+  const p = latestSettings.player;
+
+  // 1. タイムスタンプ＆チャプター
+  const tsCard = el('section', 'ytc-modal-card');
+  tsCard.appendChild(el('h3', 'ytc-modal-card-title', 'タイムスタンプ＆チャプター'));
+  tsCard.appendChild(
+    createPlayerToggleRow(
+      'ツールバーまとめ表示',
+      'コメント欄のタイムスタンプと動画チャプターをツールバーに件数表示し、一覧ポップアップからジャンプ可能にします（外国語は自動翻訳）。',
+      p.timestampsEnabled,
+      (next) => updatePlayerSettings({ timestampsEnabled: next }),
+    ),
+  );
+  container.appendChild(tsCard);
+
+  // 2. 透明フロートコメント
+  const fcCard = el('section', 'ytc-modal-card');
+  fcCard.appendChild(el('h3', 'ytc-modal-card-title', '透明フロートコメント'));
+  fcCard.appendChild(
+    createPlayerToggleRow(
+      '透明フロートコメントを表示',
+      '動画再生中にコメントを下から上へ自動スクロール表示します（ホバー・広告・一時停止中は停止、ドラッグで自由配置）。',
+      p.floatComments.enabled,
+      (next) => updatePlayerSettings({ floatComments: { ...p.floatComments, enabled: next } }),
+    ),
+  );
+
+  const fcControls = el('div', 'ytc-player-grid');
+
+  // 配置
+  const posWrap = el('label', 'ytc-player-field');
+  posWrap.appendChild(el('span', 'ytc-player-field-label', '配置'));
+  const posSelect = document.createElement('select');
+  posSelect.className = 'ytc-modal-select';
+  for (const opt of [
+    { value: 'left', label: '左' },
+    { value: 'right', label: '右' },
+    { value: 'manual', label: '手動（ドラッグ位置）' },
+  ] as const) {
+    const o = document.createElement('option');
+    o.value = opt.value;
+    o.textContent = opt.label;
+    o.selected = p.floatComments.position === opt.value;
+    posSelect.appendChild(o);
+  }
+  posSelect.addEventListener('change', () => {
+    updatePlayerSettings({
+      floatComments: { ...p.floatComments, position: posSelect.value as FloatCommentPosition },
+    });
+  });
+  posWrap.appendChild(posSelect);
+  fcControls.appendChild(posWrap);
+
+  // 終了時の挙動
+  const endWrap = el('label', 'ytc-player-field');
+  endWrap.appendChild(el('span', 'ytc-player-field-label', '終了時の挙動'));
+  const endSelect = document.createElement('select');
+  endSelect.className = 'ytc-modal-select';
+  for (const opt of [
+    { value: 'loop', label: 'ループ' },
+    { value: 'hide', label: '消す' },
+  ] as const) {
+    const o = document.createElement('option');
+    o.value = opt.value;
+    o.textContent = opt.label;
+    o.selected = p.floatComments.endBehavior === opt.value;
+    endSelect.appendChild(o);
+  }
+  endSelect.addEventListener('change', () => {
+    updatePlayerSettings({
+      floatComments: { ...p.floatComments, endBehavior: endSelect.value as FloatCommentEndBehavior },
+    });
+  });
+  endWrap.appendChild(endSelect);
+  fcControls.appendChild(endWrap);
+
+  // 文字サイズ
+  const fontWrap = el('label', 'ytc-player-field');
+  const fontLabel = el('span', 'ytc-player-field-label', `文字サイズ: ${p.floatComments.fontSize}px`);
+  const fontRange = document.createElement('input');
+  fontRange.type = 'range';
+  fontRange.min = '10';
+  fontRange.max = '24';
+  fontRange.step = '1';
+  fontRange.value = String(p.floatComments.fontSize);
+  fontRange.addEventListener('input', () => {
+    fontLabel.textContent = `文字サイズ: ${fontRange.value}px`;
+  });
+  fontRange.addEventListener('change', () => {
+    updatePlayerSettings({
+      floatComments: { ...p.floatComments, fontSize: Number(fontRange.value) },
+    });
+  });
+  fontWrap.append(fontLabel, fontRange);
+  fcControls.appendChild(fontWrap);
+
+  // スクロール速度
+  const speedWrap = el('label', 'ytc-player-field');
+  const formatSpeed = (v: number) => (v === 0 ? '停止' : `${v.toFixed(1)}倍`);
+  const speedLabel = el('span', 'ytc-player-field-label', `スクロール速度: ${formatSpeed(p.floatComments.scrollSpeed)}`);
+  const speedRange = document.createElement('input');
+  speedRange.type = 'range';
+  speedRange.min = '0';
+  speedRange.max = '3';
+  speedRange.step = '0.2';
+  speedRange.value = String(p.floatComments.scrollSpeed);
+  speedRange.addEventListener('input', () => {
+    speedLabel.textContent = `スクロール速度: ${formatSpeed(Number(speedRange.value))}`;
+  });
+  speedRange.addEventListener('change', () => {
+    updatePlayerSettings({
+      floatComments: { ...p.floatComments, scrollSpeed: Number(speedRange.value) },
+    });
+  });
+  speedWrap.append(speedLabel, speedRange);
+  fcControls.appendChild(speedWrap);
+
+  fcCard.appendChild(fcControls);
+  container.appendChild(fcCard);
+
+  // 3. 言語判定＆字幕自動操作
+  const subCard = el('section', 'ytc-modal-card');
+  subCard.appendChild(el('h3', 'ytc-modal-card-title', '言語判定＆字幕自動操作（日 / 外）'));
+  subCard.appendChild(
+    createPlayerToggleRow(
+      '自動で字幕を切り替え',
+      '音声トラック・コメント・タイトルから判定し、日本語動画は字幕OFF、外国語動画は字幕ON＋日本語（自動翻訳含む）を自動選択します。',
+      p.subtitleAuto.enabled,
+      (next) => updatePlayerSettings({ subtitleAuto: { enabled: next } }),
+    ),
+  );
+  container.appendChild(subCard);
+
+  // 4. カスタムおすすめ動画
+  const esCard = el('section', 'ytc-modal-card');
+  esCard.appendChild(el('h3', 'ytc-modal-card-title', 'カスタムおすすめ動画（4枚横並び）'));
+  esCard.appendChild(
+    createPlayerToggleRow(
+      'YouTube標準のおすすめを置き換える',
+      '1枚目は再生リストの次動画（無ければフォルダからランダム）、2〜4枚目は指定フォルダから重複なしでランダム表示します。',
+      p.customEndscreen.enabled,
+      (next) => updatePlayerSettings({ customEndscreen: { ...p.customEndscreen, enabled: next } }),
+    ),
+  );
+
+  const esControls = el('div', 'ytc-player-grid');
+  const secWrap = el('label', 'ytc-player-field');
+  const secLabel = el('span', 'ytc-player-field-label', `表示タイミング: 終了 ${p.customEndscreen.showBeforeEndSeconds} 秒前`);
+  const secRange = document.createElement('input');
+  secRange.type = 'range';
+  secRange.min = '5';
+  secRange.max = '60';
+  secRange.step = '1';
+  secRange.value = String(p.customEndscreen.showBeforeEndSeconds);
+  secRange.addEventListener('input', () => {
+    secLabel.textContent = `表示タイミング: 終了 ${secRange.value} 秒前`;
+  });
+  secRange.addEventListener('change', () => {
+    updatePlayerSettings({
+      customEndscreen: { ...p.customEndscreen, showBeforeEndSeconds: Number(secRange.value) },
+    });
+  });
+  secWrap.append(secLabel, secRange);
+  esControls.appendChild(secWrap);
+
+  const plWrap = el('label', 'ytc-player-field');
+  plWrap.appendChild(el('span', 'ytc-player-field-label', 'ランダム選出元フォルダ（再生リスト）'));
+  const plSelect = document.createElement('select');
+  plSelect.className = 'ytc-modal-select';
+  const defaultOpt = document.createElement('option');
+  defaultOpt.value = '';
+  defaultOpt.textContent = latestSettings.quickAddPlaylistTitle
+    ? `後で見る設定と同じ（${latestSettings.quickAddPlaylistTitle}）`
+    : '後で見る設定と同じ（未設定時は WL）';
+  defaultOpt.selected = !p.customEndscreen.folderPlaylistId;
+  plSelect.appendChild(defaultOpt);
+
+  if (userPlaylistsCache) {
+    for (const pl of userPlaylistsCache) {
+      const o = document.createElement('option');
+      o.value = pl.id;
+      o.textContent = `${pl.title}${pl.countText ? ` (${pl.countText})` : ''}`;
+      o.selected = p.customEndscreen.folderPlaylistId === pl.id;
+      plSelect.appendChild(o);
+    }
+  } else if (p.customEndscreen.folderPlaylistId) {
+    const o = document.createElement('option');
+    o.value = p.customEndscreen.folderPlaylistId;
+    o.textContent = p.customEndscreen.folderPlaylistTitle || p.customEndscreen.folderPlaylistId;
+    o.selected = true;
+    plSelect.appendChild(o);
+  }
+  plSelect.addEventListener('change', () => {
+    const found = userPlaylistsCache?.find((x) => x.id === plSelect.value);
+    updatePlayerSettings({
+      customEndscreen: {
+        ...p.customEndscreen,
+        folderPlaylistId: plSelect.value,
+        folderPlaylistTitle: found?.title ?? '',
+      },
+    });
+  });
+  plWrap.appendChild(plSelect);
+  esControls.appendChild(plWrap);
+
+  esCard.appendChild(esControls);
+  container.appendChild(esCard);
+
+  // 5. SponsorBlock
+  const sbCard = el('section', 'ytc-modal-card');
+  sbCard.appendChild(el('h3', 'ytc-modal-card-title', 'SponsorBlock'));
+  sbCard.appendChild(
+    createPlayerToggleRow(
+      'SponsorBlock を有効にする',
+      'スポンサー・自己宣伝・イントロ等をコミュニティデータに基づいてスキップ／ミュートします。',
+      p.sponsorBlock.enabled,
+      (next) => updatePlayerSettings({ sponsorBlock: { ...p.sponsorBlock, enabled: next } }),
+    ),
+  );
+  sbCard.appendChild(
+    createPlayerToggleRow(
+      'スキップ通知トーストを表示',
+      '自動スキップ時に「元に戻す」ボタン付き通知を表示します。',
+      p.sponsorBlock.showNotice,
+      (next) => updatePlayerSettings({ sponsorBlock: { ...p.sponsorBlock, showNotice: next } }),
+    ),
+  );
+  sbCard.appendChild(
+    createPlayerToggleRow(
+      'シークバー上に色バーを表示',
+      '対象区間を再生プログレスバー上に色分け表示します。',
+      p.sponsorBlock.showBarOverlay,
+      (next) => updatePlayerSettings({ sponsorBlock: { ...p.sponsorBlock, showBarOverlay: next } }),
+    ),
+  );
+
+  const sbGrid = el('div', 'ytc-player-grid');
+  const sbKeys = Object.keys(SPONSORBLOCK_CATEGORY_META) as SponsorBlockCategory[];
+  for (const cat of sbKeys) {
+    const meta = SPONSORBLOCK_CATEGORY_META[cat];
+    const field = el('label', 'ytc-player-field');
+    const lbl = el('span', 'ytc-player-field-label ytc-sb-field-label');
+    const dot = el('span', 'ytc-sb-dot');
+    dot.style.backgroundColor = meta.color;
+    lbl.append(dot, document.createTextNode(meta.label));
+
+    const select = document.createElement('select');
+    select.className = 'ytc-modal-select';
+    for (const opt of [
+      { value: 'skip', label: '自動スキップ' },
+      { value: 'manual', label: '手動ボタン' },
+      { value: 'mute', label: 'ミュート' },
+      { value: 'ignore', label: '無視' },
+    ] as const) {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      o.selected = p.sponsorBlock.categories[cat] === opt.value;
+      select.appendChild(o);
+    }
+    select.addEventListener('change', () => {
+      updatePlayerSettings({
+        sponsorBlock: {
+          ...p.sponsorBlock,
+          categories: {
+            ...p.sponsorBlock.categories,
+            [cat]: select.value as SponsorBlockAction,
+          },
+        },
+      });
+    });
+
+    field.append(lbl, select);
+    sbGrid.appendChild(field);
+  }
+  sbCard.appendChild(sbGrid);
+  container.appendChild(sbCard);
+
+  // 6. スクロール追従ミニプレイヤー
+  const mpCard = el('section', 'ytc-modal-card');
+  mpCard.appendChild(el('h3', 'ytc-modal-card-title', 'スクロール追従ミニプレイヤー（カスタムPiP）'));
+  mpCard.appendChild(
+    createPlayerToggleRow(
+      'ミニプレイヤーを自動表示',
+      '視聴ページを下にスクロールすると Canvas 描画のミニプレイヤーを表示します。',
+      p.miniPlayer.enabled,
+      (next) => updatePlayerSettings({ miniPlayer: { ...p.miniPlayer, enabled: next } }),
+    ),
+  );
+  const mpControls = el('div', 'ytc-player-grid');
+  const cornerWrap = el('label', 'ytc-player-field');
+  cornerWrap.appendChild(el('span', 'ytc-player-field-label', '初期配置隅'));
+  const cornerSelect = document.createElement('select');
+  cornerSelect.className = 'ytc-modal-select';
+  for (const opt of [
+    { value: 'bottom-right', label: '右下' },
+    { value: 'bottom-left', label: '左下' },
+    { value: 'top-right', label: '右上' },
+    { value: 'top-left', label: '左上' },
+  ] as const) {
+    const o = document.createElement('option');
+    o.value = opt.value;
+    o.textContent = opt.label;
+    o.selected = p.miniPlayer.corner === opt.value;
+    cornerSelect.appendChild(o);
+  }
+  cornerSelect.addEventListener('change', () => {
+    updatePlayerSettings({
+      miniPlayer: { ...p.miniPlayer, corner: cornerSelect.value as MiniPlayerCorner },
+    });
+  });
+  cornerWrap.appendChild(cornerSelect);
+  mpControls.appendChild(cornerWrap);
+
+  const widthWrap = el('label', 'ytc-player-field');
+  const widthLabel = el('span', 'ytc-player-field-label', `横幅: ${p.miniPlayer.width}px`);
+  const widthRange = document.createElement('input');
+  widthRange.type = 'range';
+  widthRange.min = '280';
+  widthRange.max = '560';
+  widthRange.step = '16';
+  widthRange.value = String(p.miniPlayer.width);
+  widthRange.addEventListener('input', () => {
+    widthLabel.textContent = `横幅: ${widthRange.value}px`;
+  });
+  widthRange.addEventListener('change', () => {
+    updatePlayerSettings({
+      miniPlayer: { ...p.miniPlayer, width: Number(widthRange.value) },
+    });
+  });
+  widthWrap.append(widthLabel, widthRange);
+  mpControls.appendChild(widthWrap);
+  mpCard.appendChild(mpControls);
+  container.appendChild(mpCard);
+
+  // 7. 視聴管理・リマインダー
+  const rmCard = el('section', 'ytc-modal-card');
+  rmCard.appendChild(el('h3', 'ytc-modal-card-title', '視聴管理・リマインダー'));
+  rmCard.appendChild(
+    createPlayerToggleRow(
+      '就寝時間リマインダー',
+      '指定時間帯に動画を一時停止し、タブを閉じる／延長／夜更かし選択のオーバーレイを表示します。',
+      p.bedtimeReminder.enabled,
+      (next) => updatePlayerSettings({ bedtimeReminder: { ...p.bedtimeReminder, enabled: next } }),
+    ),
+  );
+  const bedControls = el('div', 'ytc-player-grid');
+  const startWrap = el('label', 'ytc-player-field');
+  startWrap.appendChild(el('span', 'ytc-player-field-label', '開始時刻'));
+  const startInput = document.createElement('input');
+  startInput.type = 'time';
+  startInput.className = 'ytc-modal-input';
+  startInput.value = p.bedtimeReminder.startTime;
+  startInput.addEventListener('change', () => {
+    if (startInput.value) {
+      updatePlayerSettings({ bedtimeReminder: { ...p.bedtimeReminder, startTime: startInput.value } });
+    }
+  });
+  startWrap.appendChild(startInput);
+  bedControls.appendChild(startWrap);
+
+  const endTimeWrap = el('label', 'ytc-player-field');
+  endTimeWrap.appendChild(el('span', 'ytc-player-field-label', '終了時刻'));
+  const endInput = document.createElement('input');
+  endInput.type = 'time';
+  endInput.className = 'ytc-modal-input';
+  endInput.value = p.bedtimeReminder.endTime;
+  endInput.addEventListener('change', () => {
+    if (endInput.value) {
+      updatePlayerSettings({ bedtimeReminder: { ...p.bedtimeReminder, endTime: endInput.value } });
+    }
+  });
+  endTimeWrap.appendChild(endInput);
+  bedControls.appendChild(endTimeWrap);
+  rmCard.appendChild(bedControls);
+
+  rmCard.appendChild(
+    createPlayerToggleRow(
+      '休憩リマインダー',
+      '設定した連続再生時間に達すると動画を一時停止して休憩を促します。',
+      p.breakReminder.enabled,
+      (next) => updatePlayerSettings({ breakReminder: { ...p.breakReminder, enabled: next } }),
+    ),
+  );
+  const breakControls = el('div', 'ytc-player-grid');
+  const intervalWrap = el('label', 'ytc-player-field');
+  intervalWrap.appendChild(el('span', 'ytc-player-field-label', '連続再生時間（分）'));
+  const intervalInput = document.createElement('input');
+  intervalInput.type = 'number';
+  intervalInput.min = '5';
+  intervalInput.max = '240';
+  intervalInput.step = '5';
+  intervalInput.className = 'ytc-modal-input';
+  intervalInput.value = String(p.breakReminder.intervalMinutes);
+  intervalInput.addEventListener('change', () => {
+    const val = Math.min(240, Math.max(5, Math.round(Number(intervalInput.value) || 60)));
+    updatePlayerSettings({ breakReminder: { ...p.breakReminder, intervalMinutes: val } });
+  });
+  intervalWrap.appendChild(intervalInput);
+  breakControls.appendChild(intervalWrap);
+  rmCard.appendChild(breakControls);
+
+  container.appendChild(rmCard);
+  return container;
+}
+
+/**
  * モーダル内部（タブ・本文）を再描画する
  */
 function renderModalContent(): void {
@@ -1415,10 +2047,7 @@ function renderModalContent(): void {
   const isEditingClientId =
     activeTab === 'drive' && activeEl?.id === 'ytc-modal-client-id-input';
   const isEditingTagInput =
-    activeTab === 'tags' &&
-    (activeEl?.id === 'ytc-modal-tag-search-input' ||
-      activeEl?.id === 'ytc-modal-add-hashtag-input' ||
-      activeEl?.id === 'ytc-modal-add-videotag-input');
+    activeTab === 'tags' && activeEl?.id === 'ytc-modal-tag-search-input';
   const isEditingNotifKw =
     activeTab === 'notifications' && activeEl?.id === 'ytc-modal-notif-kw-input';
   if (isEditingClientId || isEditingTagInput || isEditingNotifKw) {
@@ -1429,6 +2058,8 @@ function renderModalContent(): void {
   body.innerHTML = '';
   if (activeTab === 'general') {
     body.appendChild(buildGeneralTab());
+  } else if (activeTab === 'player') {
+    body.appendChild(buildPlayerTab());
   } else if (activeTab === 'notifications') {
     body.appendChild(buildNotificationsTab());
   } else if (activeTab === 'drive') {
@@ -1458,6 +2089,7 @@ export function closeSettingsModal(): void {
     keydownHandler = null;
   }
   notice = null;
+  oauthCardExpanded = false;
 }
 
 /**
@@ -1515,6 +2147,18 @@ export function openSettingsModal(initialTab: SettingsTab = 'general'): void {
     renderModalContent();
   });
 
+  const playerTabBtn = el('button', 'ytc-modal-tab-btn', 'プレイヤー');
+  playerTabBtn.type = 'button';
+  playerTabBtn.dataset.ytcSettingsTab = 'player';
+  playerTabBtn.setAttribute('role', 'tab');
+  playerTabBtn.addEventListener('click', () => {
+    activeTab = 'player';
+    notice = null;
+    tagNotice = null;
+    renderModalContent();
+    void loadUserPlaylistsForModal(false);
+  });
+
   const notifTabBtn = el('button', 'ytc-modal-tab-btn', '通知設定');
   notifTabBtn.type = 'button';
   notifTabBtn.dataset.ytcSettingsTab = 'notifications';
@@ -1559,7 +2203,7 @@ export function openSettingsModal(initialTab: SettingsTab = 'general'): void {
     renderModalContent();
   });
 
-  tabBar.append(generalTabBtn, notifTabBtn, driveTabBtn, tagsTabBtn, testTabBtn);
+  tabBar.append(generalTabBtn, playerTabBtn, notifTabBtn, driveTabBtn, tagsTabBtn, testTabBtn);
 
   // 本文
   const body = el('div', 'ytc-modal-body');

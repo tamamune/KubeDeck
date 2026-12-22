@@ -10,6 +10,8 @@ import {
 } from '../shared/types';
 import { closePlaylistDeck } from './playlistDeck';
 import { closeSettingsModal } from './settingsModal';
+import { SubscriptionChannelPreviewController } from './subscriptionChannelPreview';
+import { closeFullSidebarToMini } from './subscriptionSidebarTree';
 import {
   loadSubscribedChannels,
   SubscribedChannelItem,
@@ -104,22 +106,62 @@ let syncing = false;
 let syncMessage: { kind: 'success' | 'error'; text: string } | null = null;
 let searchQuery = '';
 let newFolderDraft = '';
+let createPopoverOutsideHandler: ((e: MouseEvent) => void) | null = null;
 let lastRenderKey = '';
+let lastRenderedViewKey = '';
+let lastRenderedFoldersRef: SubscriptionFolder[] | null = null;
+let lastRenderedNotifiedRef: string[] | null = null;
+let searchDebounceTimer: number | null = null;
 let activeDrag: DragPayload = null;
 let selectedView: SelectedView = { kind: 'unassigned' };
 
+const channelPreview = new SubscriptionChannelPreviewController();
+channelPreview.setOnClose(() => {
+  document
+    .querySelectorAll('#ytc-sub-folders-page .ytc-sf-channel-card.is-preview-selected')
+    .forEach((el) => el.classList.remove('is-preview-selected'));
+});
+
 /**
- * 再描画の要否判定キーを生成する
+ * 保留中の検索デバウンスタイマーを解除する
+ */
+function clearSearchDebounceTimer(): void {
+  if (searchDebounceTimer !== null) {
+    window.clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+}
+
+/**
+ * 再描画の要否判定キーを軽量に生成する（巨大配列の JSON.stringify を避ける）
  */
 function buildRenderKey(settings: ExtensionSettings): string {
-  return JSON.stringify({
-    sf: settings.subscriptionFolders,
-    cn: settings.customNotifications.channelKeys,
-    channelCount: channelsCache.length,
-    syncing,
-    syncMessage,
-    selectedView,
-  });
+  const sf = settings.subscriptionFolders;
+  const viewKey =
+    selectedView.kind === 'folder' ? `folder:${selectedView.folderId}` : selectedView.kind;
+  return [
+    viewKey,
+    sf.folders.length,
+    sf.autoSyncWithYouTube ? 1 : 0,
+    sf.removeUnsubscribedOnSync ? 1 : 0,
+    sf.lastSyncedAt ?? 0,
+    settings.customNotifications.channelKeys.length,
+    channelsCache.length,
+    syncing ? 1 : 0,
+    syncMessage?.kind ?? '',
+    syncMessage?.text ?? '',
+  ].join('::');
+}
+
+/**
+ * 前回描画結果と同じ状態で再描画をスキップできるか判定する
+ */
+function shouldSkipRender(settings: ExtensionSettings): boolean {
+  return (
+    lastRenderedFoldersRef === settings.subscriptionFolders.folders &&
+    lastRenderedNotifiedRef === settings.customNotifications.channelKeys &&
+    buildRenderKey(settings) === lastRenderKey
+  );
 }
 
 /**
@@ -185,15 +227,31 @@ function createFolderId(): string {
 }
 
 /**
+ * 新規フォルダ作成ポップオーバーの外クリックリスナーを解除する
+ */
+function detachCreatePopoverOutsideListener(): void {
+  if (createPopoverOutsideHandler) {
+    document.removeEventListener('mousedown', createPopoverOutsideHandler, true);
+    createPopoverOutsideHandler = null;
+  }
+}
+
+/**
  * ドロップハイライトとドラッグ中クラスをすべて解除する
  */
 function clearDropHighlights(): void {
   const page = document.getElementById(SUB_FOLDERS_PAGE_ID);
   if (!page) return;
   page
-    .querySelectorAll('.is-drop-inside, .is-drop-before, .is-drop-target, .is-dragging')
+    .querySelectorAll('.is-drop-inside, .is-drop-before, .is-drop-after, .is-drop-target, .is-dragging')
     .forEach((el) => {
-      el.classList.remove('is-drop-inside', 'is-drop-before', 'is-drop-target', 'is-dragging');
+      el.classList.remove(
+        'is-drop-inside',
+        'is-drop-before',
+        'is-drop-after',
+        'is-drop-target',
+        'is-dragging',
+      );
     });
   page.classList.remove('is-dragging-folder', 'is-dragging-channel');
 }
@@ -221,25 +279,6 @@ function isSameOrDescendant(
 }
 
 /**
- * フォルダ配列を深さ付きのフラット一覧へ変換する（プルダウン表示用）
- */
-function buildFlatOrderedFolders(
-  folders: SubscriptionFolder[],
-): Array<{ folder: SubscriptionFolder; depth: number }> {
-  const result: Array<{ folder: SubscriptionFolder; depth: number }> = [];
-  const visit = (parentId: string | null, depth: number) => {
-    for (const f of folders) {
-      if ((f.parentId ?? null) === parentId) {
-        result.push({ folder: f, depth });
-        visit(f.id, depth + 1);
-      }
-    }
-  };
-  visit(null, 0);
-  return result;
-}
-
-/**
  * 指定フォルダのパンくずリスト（ルート → 現在）を返す
  */
 function getFolderBreadcrumbs(
@@ -261,31 +300,37 @@ function getFolderBreadcrumbs(
 }
 
 /**
- * フォルダと配下すべて（子孫含む）の合計チャンネル数を返す
+ * 全フォルダの配下合計チャンネル数（子孫含む）を1パスで算出する
  */
-function countFolderTotalChannels(
-  folders: SubscriptionFolder[],
-  folderId: string,
-): number {
+function buildFolderTotalCountMap(folders: SubscriptionFolder[]): Map<string, number> {
   const byParent = new Map<string | null, SubscriptionFolder[]>();
+  const byId = new Map<string, SubscriptionFolder>();
   for (const f of folders) {
+    byId.set(f.id, f);
     const pid = f.parentId ?? null;
     const list = byParent.get(pid) ?? [];
     list.push(f);
     byParent.set(pid, list);
   }
-  const byId = new Map(folders.map((f) => [f.id, f]));
-  const sum = (id: string, visited: Set<string>): number => {
-    if (visited.has(id)) return 0;
-    visited.add(id);
-    const self = byId.get(id);
-    let total = self?.channelKeys.length ?? 0;
+  const memo = new Map<string, number>();
+  const visiting = new Set<string>();
+  const calc = (id: string): number => {
+    const cached = memo.get(id);
+    if (cached !== undefined) return cached;
+    if (visiting.has(id)) return 0;
+    visiting.add(id);
+    let total = byId.get(id)?.channelKeys.length ?? 0;
     for (const child of byParent.get(id) ?? []) {
-      total += sum(child.id, visited);
+      total += calc(child.id);
     }
+    visiting.delete(id);
+    memo.set(id, total);
     return total;
   };
-  return sum(folderId, new Set<string>());
+  for (const f of folders) {
+    calc(f.id);
+  }
+  return memo;
 }
 
 /**
@@ -295,6 +340,7 @@ function moveFolder(
   folderId: string,
   targetParentId: string | null,
   beforeFolderId?: string,
+  afterFolderId?: string,
 ): void {
   if (!latestSettings) return;
   const folders = latestSettings.subscriptionFolders.folders;
@@ -303,6 +349,7 @@ function moveFolder(
 
   if (isSameOrDescendant(folders, folderId, targetParentId)) return;
   if (beforeFolderId === folderId) return;
+  if (afterFolderId === folderId) return;
 
   const updatedMoving: SubscriptionFolder = {
     ...moving,
@@ -314,6 +361,15 @@ function moveFolder(
     const insertIdx = rest.findIndex((f) => f.id === beforeFolderId);
     if (insertIdx >= 0) {
       rest.splice(insertIdx, 0, updatedMoving);
+      updateFolderSettings({ folders: rest });
+      return;
+    }
+  }
+
+  if (afterFolderId) {
+    const insertIdx = rest.findIndex((f) => f.id === afterFolderId);
+    if (insertIdx >= 0) {
+      rest.splice(insertIdx + 1, 0, updatedMoving);
       updateFolderSettings({ folders: rest });
       return;
     }
@@ -365,7 +421,7 @@ function moveChannel(
 function updateSubSidebarActiveState(): void {
   document
     .querySelectorAll<HTMLElement>(
-      'ytd-mini-guide-renderer ytd-mini-guide-entry-renderer[data-ytc-sub-intercepted="true"], ytd-guide-renderer ytd-guide-entry-renderer[data-ytc-sub-intercepted="true"]',
+      'ytd-mini-guide-renderer .ytc-mini-sidebar-subs-entry',
     )
     .forEach((entry) => {
       entry.classList.toggle('ytc-sidebar-active', pageOpen);
@@ -469,26 +525,12 @@ async function syncWithYouTubeSubscriptions(force = true): Promise<void> {
 }
 
 /**
- * チャンネルの現在の所属フォルダIDを返す
- */
-function findChannelFolderId(
-  folders: SubscriptionFolder[],
-  channelKey: string,
-): string | null {
-  for (const f of folders) {
-    if (f.channelKeys.includes(channelKey)) {
-      return f.id;
-    }
-  }
-  return null;
-}
-
-/**
  * 左ペインのフォルダツリーノードを再帰構築する
  */
 function createTreeFolderNode(
   folder: SubscriptionFolder,
   allFolders: SubscriptionFolder[],
+  folderTotalCountMap: ReadonlyMap<string, number>,
 ): HTMLElement {
   const wrapper = document.createElement('div');
   wrapper.className = `ytc-sf-tree-node${folder.collapsed ? ' is-collapsed' : ''}`;
@@ -534,19 +576,25 @@ function createTreeFolderNode(
     }
     e.preventDefault();
     e.stopPropagation();
-    row.classList.remove('is-drop-before', 'is-drop-inside');
+    row.classList.remove('is-drop-before', 'is-drop-after', 'is-drop-inside');
 
     if (activeDrag.kind === 'folder') {
       const rect = row.getBoundingClientRect();
-      const isTopEdge = e.clientY - rect.top < rect.height * 0.3;
-      row.classList.add(isTopEdge ? 'is-drop-before' : 'is-drop-inside');
+      const ratio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+      if (ratio < 0.25) {
+        row.classList.add('is-drop-before');
+      } else if (ratio > 0.75) {
+        row.classList.add('is-drop-after');
+      } else {
+        row.classList.add('is-drop-inside');
+      }
     } else {
       row.classList.add('is-drop-inside');
     }
   });
 
   row.addEventListener('dragleave', () => {
-    row.classList.remove('is-drop-before', 'is-drop-inside');
+    row.classList.remove('is-drop-before', 'is-drop-after', 'is-drop-inside');
   });
 
   row.addEventListener('drop', (e) => {
@@ -561,6 +609,7 @@ function createTreeFolderNode(
     e.stopPropagation();
 
     const dropBefore = row.classList.contains('is-drop-before');
+    const dropAfter = row.classList.contains('is-drop-after');
     const drag = activeDrag;
     activeDrag = null;
     clearDropHighlights();
@@ -569,6 +618,8 @@ function createTreeFolderNode(
       moveChannel(drag.channelKey, folder.id);
     } else if (dropBefore) {
       moveFolder(drag.folderId, folder.parentId ?? null, folder.id);
+    } else if (dropAfter) {
+      moveFolder(drag.folderId, folder.parentId ?? null, undefined, folder.id);
     } else {
       moveFolder(drag.folderId, folder.id);
     }
@@ -607,6 +658,7 @@ function createTreeFolderNode(
         folders: nextFolders,
       },
     };
+    lastRenderedFoldersRef = nextFolders;
     lastRenderKey = buildRenderKey(latestSettings);
 
     // 3. ストレージ保存と同期予約は次ティックで非同期に実行し、UI描画をブロックしない
@@ -624,7 +676,7 @@ function createTreeFolderNode(
   label.textContent = folder.name;
   label.title = folder.name;
 
-  const totalCount = countFolderTotalChannels(allFolders, folder.id);
+  const totalCount = folderTotalCountMap.get(folder.id) ?? 0;
   const count = document.createElement('span');
   count.className = 'ytc-sf-tree-count';
   count.textContent = String(totalCount);
@@ -707,7 +759,7 @@ function createTreeFolderNode(
     const childrenWrap = document.createElement('div');
     childrenWrap.className = 'ytc-sf-tree-children';
     for (const child of childFolders) {
-      childrenWrap.appendChild(createTreeFolderNode(child, allFolders));
+      childrenWrap.appendChild(createTreeFolderNode(child, allFolders, folderTotalCountMap));
     }
     wrapper.appendChild(childrenWrap);
   }
@@ -721,7 +773,7 @@ function createTreeFolderNode(
 function isChannelNotified(
   channelKey: string,
   channel: SubscribedChannelItem | undefined,
-  notifiedSet: Set<string>,
+  notifiedSet: ReadonlySet<string>,
 ): boolean {
   if (notifiedSet.has(channelKey)) return true;
   if (channel) {
@@ -733,13 +785,13 @@ function isChannelNotified(
 }
 
 /**
- * チャンネルの通知設定をON/OFF切り替えて保存する
+ * チャンネルの通知設定をON/OFF切り替えて即時状態を更新し、保存を非同期実行する
  */
 function toggleChannelNotification(
   channelKey: string,
   channel: SubscribedChannelItem | undefined,
-): void {
-  if (!latestSettings || !latestUpdateCallback) return;
+): boolean | null {
+  if (!latestSettings || !latestUpdateCallback) return null;
   const cn = latestSettings.customNotifications;
   const currentSet = new Set(cn.channelKeys);
   const allKeys = new Set<string>([channelKey]);
@@ -750,6 +802,7 @@ function toggleChannelNotification(
   }
 
   const isOn = Array.from(allKeys).some((k) => currentSet.has(k));
+  const nextIsOn = !isOn;
   let nextKeys: string[];
   if (isOn) {
     nextKeys = cn.channelKeys.filter((k) => !allKeys.has(k));
@@ -758,12 +811,24 @@ function toggleChannelNotification(
     nextKeys = currentSet.has(preferredKey) ? cn.channelKeys : [...cn.channelKeys, preferredKey];
   }
 
-  latestUpdateCallback({
-    customNotifications: {
-      ...cn,
-      channelKeys: nextKeys,
-    },
-  });
+  const nextCn = {
+    ...cn,
+    channelKeys: nextKeys,
+  };
+  latestSettings = {
+    ...latestSettings,
+    customNotifications: nextCn,
+  };
+  lastRenderedNotifiedRef = nextKeys;
+  lastRenderKey = buildRenderKey(latestSettings);
+
+  window.setTimeout(() => {
+    latestUpdateCallback?.({
+      customNotifications: nextCn,
+    });
+  }, 0);
+
+  return nextIsOn;
 }
 
 /**
@@ -773,11 +838,14 @@ function createChannelCard(
   channelKey: string,
   channel: SubscribedChannelItem | undefined,
   currentFolderId: string | null,
-  flatFolders: Array<{ folder: SubscriptionFolder; depth: number }>,
   allowReorderInFolder: boolean,
+  notifiedSet: ReadonlySet<string>,
 ): HTMLElement {
   const card = document.createElement('div');
   card.className = 'ytc-sf-channel-card';
+  if (channelPreview.getSelectedChannelKey() === channelKey) {
+    card.classList.add('is-preview-selected');
+  }
   card.draggable = true;
   card.dataset.channelKey = channelKey;
 
@@ -829,12 +897,11 @@ function createChannelCard(
   handle.title = '左のフォルダへドラッグして移動';
   handle.innerHTML = DRAG_HANDLE_SVG;
 
-  const info = document.createElement('a');
+  const info = document.createElement('div');
   info.className = 'ytc-sf-channel-info';
-  info.href = channel?.href ?? channelKey;
-  info.draggable = false;
 
   const displayName = getChannelDisplayName(channelKey, channel);
+  const channelHref = channel?.href ?? channelKey;
 
   if (channel?.avatarUrl) {
     const img = document.createElement('img');
@@ -853,8 +920,10 @@ function createChannelCard(
 
   const textWrap = document.createElement('div');
   textWrap.className = 'ytc-sf-channel-text';
-  const name = document.createElement('span');
+  const name = document.createElement('a');
   name.className = 'ytc-sf-channel-name';
+  name.href = channelHref;
+  name.draggable = false;
   name.textContent = displayName;
   name.title = displayName;
   textWrap.appendChild(name);
@@ -867,10 +936,30 @@ function createChannelCard(
   }
   info.appendChild(textWrap);
 
+  // チャンネル名やコントロール以外のカード枠をクリックしたら右側プレビューメニューを開く
+  card.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('a.ytc-sf-channel-name, button, select, option, input')) {
+      return;
+    }
+    const grid = card.closest('.ytc-sf-channel-grid');
+    if (grid) {
+      grid
+        .querySelectorAll('.ytc-sf-channel-card.is-preview-selected')
+        .forEach((el) => el.classList.remove('is-preview-selected'));
+    }
+    card.classList.add('is-preview-selected');
+    channelPreview.open({
+      channelKey,
+      displayName,
+      href: channelHref,
+      avatarUrl: channel?.avatarUrl,
+    });
+  });
+
   const controls = document.createElement('div');
   controls.className = 'ytc-sf-channel-controls';
 
-  const notifiedSet = new Set(latestSettings?.customNotifications.channelKeys ?? []);
   const notified = isChannelNotified(channelKey, channel, notifiedSet);
   const notifyBtn = document.createElement('button');
   notifyBtn.type = 'button';
@@ -882,42 +971,15 @@ function createChannelCard(
   notifyBtn.innerHTML = BELL_ICON_SVG;
   notifyBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    toggleChannelNotification(channelKey, channel);
+    const nextIsOn = toggleChannelNotification(channelKey, channel);
+    if (nextIsOn === null) return;
+    notifyBtn.classList.toggle('is-active', nextIsOn);
+    notifyBtn.setAttribute('aria-pressed', nextIsOn ? 'true' : 'false');
+    notifyBtn.title = nextIsOn
+      ? 'カスタム通知ON（クリックで解除）'
+      : 'カスタム通知に追加（新着を通知に表示）';
   });
   controls.appendChild(notifyBtn);
-
-  const select = document.createElement('select');
-  select.className = 'ytc-sf-select';
-  select.setAttribute('aria-label', '移動先フォルダ');
-
-  const placeholderOpt = document.createElement('option');
-  placeholderOpt.value = '';
-  placeholderOpt.textContent = currentFolderId ? '移動...' : '分類...';
-  select.appendChild(placeholderOpt);
-
-  if (currentFolderId) {
-    const unassignOpt = document.createElement('option');
-    unassignOpt.value = '__UNASSIGNED__';
-    unassignOpt.textContent = '未分類へ戻す';
-    select.appendChild(unassignOpt);
-  }
-
-  for (const { folder, depth } of flatFolders) {
-    if (folder.id === currentFolderId) continue;
-    const opt = document.createElement('option');
-    opt.value = folder.id;
-    const indent = depth > 0 ? `${'　'.repeat(depth)}└ ` : '';
-    opt.textContent = `${indent}${folder.name}`;
-    select.appendChild(opt);
-  }
-
-  select.addEventListener('change', () => {
-    const val = select.value;
-    if (!val) return;
-    moveChannel(channelKey, val === '__UNASSIGNED__' ? null : val);
-  });
-
-  controls.appendChild(select);
 
   if (currentFolderId) {
     const removeBtn = document.createElement('button');
@@ -962,6 +1024,20 @@ function renderPage(): void {
     selectedView = { kind: 'unassigned' };
   }
 
+  clearSearchDebounceTimer();
+  detachCreatePopoverOutsideListener();
+  const prevTreeScrollTop = page.querySelector<HTMLElement>('.ytc-sf-tree')?.scrollTop ?? 0;
+  const prevGridScrollTop = page.querySelector<HTMLElement>('.ytc-sf-channel-grid')?.scrollTop ?? 0;
+  const prevMainScrollTop = page.querySelector<HTMLElement>('.ytc-sf-main')?.scrollTop ?? 0;
+  const prevPreviewScrollTop =
+    page.querySelector<HTMLElement>('.ytc-sf-preview-panel')?.scrollTop ?? 0;
+  const currentViewKey =
+    selectedView.kind === 'folder' ? `folder:${selectedView.folderId}` : selectedView.kind;
+  const isSameView = lastRenderedViewKey === currentViewKey;
+
+  lastRenderedViewKey = currentViewKey;
+  lastRenderedFoldersRef = sf.folders;
+  lastRenderedNotifiedRef = latestSettings.customNotifications.channelKeys;
   lastRenderKey = buildRenderKey(latestSettings);
 
   const channelByKey = new Map<string, SubscribedChannelItem>();
@@ -972,16 +1048,20 @@ function renderPage(): void {
   }
 
   const assignedKeys = new Set<string>();
+  const channelKeyToFolderId = new Map<string, string>();
   for (const f of sf.folders) {
     for (const k of f.channelKeys) {
       assignedKeys.add(k);
+      if (!channelKeyToFolderId.has(k)) {
+        channelKeyToFolderId.set(k, f.id);
+      }
     }
   }
+  const folderTotalCountMap = buildFolderTotalCountMap(sf.folders);
 
   const unassignedChannels = channelsCache.filter(
     (ch) => !getChannelLookupKeys(ch).some((k) => assignedKeys.has(k)),
   );
-  const flatFolders = buildFlatOrderedFolders(sf.folders);
 
   page.innerHTML = '';
 
@@ -1127,96 +1207,175 @@ function renderPage(): void {
   quickNav.append(allBtn, unassignedBtn);
   sidebar.appendChild(quickNav);
 
-  // フォルダ作成フォーム
+  // フォルダ見出し行（右端に＋ボタン＋ルート階層へのドロップ受け入れ）
+  const rootFolders = sf.folders.filter((f) => (f.parentId ?? null) === null);
   const folderSectionHeader = document.createElement('div');
   folderSectionHeader.className = 'ytc-sf-sidebar-label';
-  folderSectionHeader.textContent = 'フォルダ';
-  sidebar.appendChild(folderSectionHeader);
+  const folderSectionTitle = document.createElement('span');
+  folderSectionTitle.textContent = 'フォルダ';
 
-  const createRow = document.createElement('div');
-  createRow.className = 'ytc-sf-create-row';
-  const newFolderInput = document.createElement('input');
-  newFolderInput.id = 'ytc-sf-new-folder-input';
-  newFolderInput.type = 'text';
-  newFolderInput.className = 'ytc-sf-input is-compact';
-  newFolderInput.placeholder = '新規フォルダ...';
-  newFolderInput.value = newFolderDraft;
-  newFolderInput.addEventListener('input', () => {
-    newFolderDraft = newFolderInput.value;
-  });
+  const addFolderBtn = document.createElement('button');
+  addFolderBtn.type = 'button';
+  addFolderBtn.className = 'ytc-sf-add-folder-btn';
+  addFolderBtn.title = '新規フォルダを作成';
+  addFolderBtn.setAttribute('aria-label', '新規フォルダを作成');
+  addFolderBtn.setAttribute('aria-expanded', 'false');
+  addFolderBtn.innerHTML = PLUS_ICON_SVG;
 
-  const createFolderBtn = document.createElement('button');
-  createFolderBtn.type = 'button';
-  createFolderBtn.className = 'ytc-sf-create-btn';
-  createFolderBtn.title = 'ルートフォルダを作成';
-  createFolderBtn.innerHTML = PLUS_ICON_SVG;
-  const submitNewFolder = () => {
-    const name = (newFolderInput.value || newFolderDraft).trim();
-    if (!name) return;
-    const newId = createFolderId();
-    const nextFolder: SubscriptionFolder = {
-      id: newId,
-      name,
-      parentId: null,
-      channelKeys: [],
-      collapsed: false,
-    };
-    newFolderDraft = '';
-    newFolderInput.value = '';
-    selectedView = { kind: 'folder', folderId: newId };
-    updateFolderSettings({
-      folders: [...sf.folders, nextFolder],
-    });
+  let activePopover: HTMLElement | null = null;
+  const closeCreatePopover = () => {
+    if (activePopover) {
+      activePopover.remove();
+      activePopover = null;
+    }
+    addFolderBtn.setAttribute('aria-expanded', 'false');
+    detachCreatePopoverOutsideListener();
   };
-  createFolderBtn.addEventListener('click', submitNewFolder);
-  newFolderInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      submitNewFolder();
+
+  addFolderBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (activePopover) {
+      closeCreatePopover();
+      return;
     }
+
+    const popover = document.createElement('div');
+    popover.className = 'ytc-sf-create-popover';
+    popover.addEventListener('click', (ev) => ev.stopPropagation());
+
+    const popoverTitle = document.createElement('div');
+    popoverTitle.className = 'ytc-sf-create-popover-title';
+    popoverTitle.textContent = '新規フォルダを作成';
+
+    const newFolderInput = document.createElement('input');
+    newFolderInput.id = 'ytc-sf-new-folder-input';
+    newFolderInput.type = 'text';
+    newFolderInput.className = 'ytc-sf-input is-compact';
+    newFolderInput.placeholder = 'フォルダ名を入力...';
+    newFolderInput.value = newFolderDraft;
+    newFolderInput.addEventListener('input', () => {
+      newFolderDraft = newFolderInput.value;
+    });
+
+    const submitNewFolder = () => {
+      const name = (newFolderInput.value || newFolderDraft).trim();
+      if (!name) return;
+      const newId = createFolderId();
+      const nextFolder: SubscriptionFolder = {
+        id: newId,
+        name,
+        parentId: null,
+        channelKeys: [],
+        collapsed: false,
+      };
+      newFolderDraft = '';
+      selectedView = { kind: 'folder', folderId: newId };
+      closeCreatePopover();
+      updateFolderSettings({
+        folders: [...sf.folders, nextFolder],
+      });
+    };
+
+    newFolderInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        submitNewFolder();
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        closeCreatePopover();
+      }
+    });
+
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'ytc-sf-create-popover-actions';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'ytc-sf-popover-cancel';
+    cancelBtn.textContent = 'キャンセル';
+    cancelBtn.addEventListener('click', closeCreatePopover);
+
+    const submitBtn = document.createElement('button');
+    submitBtn.type = 'button';
+    submitBtn.className = 'ytc-sf-popover-submit';
+    submitBtn.textContent = '作成';
+    submitBtn.addEventListener('click', submitNewFolder);
+
+    actionsRow.append(cancelBtn, submitBtn);
+    popover.append(popoverTitle, newFolderInput, actionsRow);
+    folderSectionHeader.appendChild(popover);
+    activePopover = popover;
+    addFolderBtn.setAttribute('aria-expanded', 'true');
+
+    // ポップオーバー外クリックで閉じる
+    createPopoverOutsideHandler = (ev: MouseEvent) => {
+      const target = ev.target as Node | null;
+      if (!target) return;
+      if (popover.contains(target) || addFolderBtn.contains(target)) return;
+      closeCreatePopover();
+    };
+    document.addEventListener('mousedown', createPopoverOutsideHandler, true);
+
+    window.requestAnimationFrame(() => newFolderInput.focus());
   });
-  createRow.append(newFolderInput, createFolderBtn);
-  sidebar.appendChild(createRow);
 
-  // 入れ子フォルダツリー
-  const treeWrap = document.createElement('div');
-  treeWrap.className = 'ytc-sf-tree';
-  const rootFolders = sf.folders.filter((f) => (f.parentId ?? null) === null);
-  if (rootFolders.length === 0) {
-    const emptyTree = document.createElement('div');
-    emptyTree.className = 'ytc-sf-tree-empty';
-    emptyTree.textContent = '上の入力欄からフォルダを作成できます';
-    treeWrap.appendChild(emptyTree);
-  } else {
-    for (const folder of rootFolders) {
-      treeWrap.appendChild(createTreeFolderNode(folder, sf.folders));
-    }
-  }
-  sidebar.appendChild(treeWrap);
-
-  // ルート階層へ戻すドロップゾーン
-  const rootDropzone = document.createElement('div');
-  rootDropzone.className = 'ytc-sf-root-dropzone';
-  rootDropzone.textContent = 'ここへドロップでルート階層へ';
-  rootDropzone.addEventListener('dragover', (e) => {
+  // 見出し行へフォルダをドロップするとルート階層先頭へ移動
+  folderSectionHeader.addEventListener('dragover', (e) => {
     if (!activeDrag || activeDrag.kind !== 'folder') return;
     e.preventDefault();
     e.stopPropagation();
-    rootDropzone.classList.add('is-drop-target');
+    folderSectionHeader.classList.add('is-drop-target');
   });
-  rootDropzone.addEventListener('dragleave', () => {
-    rootDropzone.classList.remove('is-drop-target');
+  folderSectionHeader.addEventListener('dragleave', (e) => {
+    if (!folderSectionHeader.contains(e.relatedTarget as Node | null)) {
+      folderSectionHeader.classList.remove('is-drop-target');
+    }
   });
-  rootDropzone.addEventListener('drop', (e) => {
+  folderSectionHeader.addEventListener('drop', (e) => {
     if (!activeDrag || activeDrag.kind !== 'folder') return;
     e.preventDefault();
     e.stopPropagation();
     const dragId = activeDrag.folderId;
     activeDrag = null;
     clearDropHighlights();
+    moveFolder(dragId, null, rootFolders[0]?.id);
+  });
+
+  folderSectionHeader.append(folderSectionTitle, addFolderBtn);
+  sidebar.appendChild(folderSectionHeader);
+
+  // 入れ子フォルダツリー（余白部分へのドロップでルート階層末尾へ移動）
+  const treeWrap = document.createElement('div');
+  treeWrap.className = 'ytc-sf-tree';
+  if (rootFolders.length === 0) {
+    const emptyTree = document.createElement('div');
+    emptyTree.className = 'ytc-sf-tree-empty';
+    emptyTree.textContent = '右上の「＋」ボタンからフォルダを作成できます';
+    treeWrap.appendChild(emptyTree);
+  } else {
+    for (const folder of rootFolders) {
+      treeWrap.appendChild(createTreeFolderNode(folder, sf.folders, folderTotalCountMap));
+    }
+  }
+  treeWrap.addEventListener('dragover', (e) => {
+    if (!activeDrag || activeDrag.kind !== 'folder') return;
+    e.preventDefault();
+    treeWrap.classList.add('is-drop-target');
+  });
+  treeWrap.addEventListener('dragleave', (e) => {
+    if (!treeWrap.contains(e.relatedTarget as Node | null)) {
+      treeWrap.classList.remove('is-drop-target');
+    }
+  });
+  treeWrap.addEventListener('drop', (e) => {
+    if (!activeDrag || activeDrag.kind !== 'folder') return;
+    e.preventDefault();
+    const dragId = activeDrag.folderId;
+    activeDrag = null;
+    clearDropHighlights();
     moveFolder(dragId, null);
   });
-  sidebar.appendChild(rootDropzone);
+  sidebar.appendChild(treeWrap);
 
   const syncedFooter = document.createElement('div');
   syncedFooter.className = 'ytc-sf-sidebar-footer';
@@ -1243,7 +1402,7 @@ function renderPage(): void {
     targetEntries = channelsCache.map((ch) => {
       const keys = getChannelLookupKeys(ch);
       const matchedFolderId =
-        keys.map((k) => findChannelFolderId(sf.folders, k)).find((id) => id !== null) ?? null;
+        keys.map((k) => channelKeyToFolderId.get(k)).find((id) => id !== undefined) ?? null;
       const key = getPreferredChannelKey(ch);
       return { key, channel: ch, folderId: matchedFolderId };
     });
@@ -1310,7 +1469,7 @@ function renderPage(): void {
         chip.innerHTML = `
           <span class="ytc-sf-tree-icon">${FOLDER_ICON_SVG}</span>
           <span>${sub.name}</span>
-          <span class="ytc-sf-tree-count">${countFolderTotalChannels(sf.folders, sub.id)}</span>
+          <span class="ytc-sf-tree-count">${folderTotalCountMap.get(sub.id) ?? 0}</span>
         `;
         chip.addEventListener('click', () => {
           selectedView = { kind: 'folder', folderId: sub.id };
@@ -1372,29 +1531,48 @@ function renderPage(): void {
     }
 
     const allowReorder = selectedView.kind === 'folder' && !q;
+    const notifiedSet = new Set(latestSettings?.customNotifications.channelKeys ?? []);
+    const frag = document.createDocumentFragment();
     for (const entry of filtered) {
-      grid.appendChild(
+      frag.appendChild(
         createChannelCard(
           entry.key,
           entry.channel,
           entry.folderId,
-          flatFolders,
           allowReorder,
+          notifiedSet,
         ),
       );
     }
+    grid.appendChild(frag);
   };
 
   searchInput.addEventListener('input', () => {
     searchQuery = searchInput.value;
-    renderGrid();
+    clearSearchDebounceTimer();
+    searchDebounceTimer = window.setTimeout(() => {
+      searchDebounceTimer = null;
+      renderGrid();
+    }, 120);
   });
 
   main.appendChild(grid);
   renderGrid();
 
   workspace.append(sidebar, main);
+  channelPreview.mount(workspace, page);
   page.appendChild(workspace);
+
+  // 再描画前のスクロール位置を復元する（別ビュー切替時は中央のみ先頭から表示）
+  treeWrap.scrollTop = prevTreeScrollTop;
+  if (isSameView) {
+    grid.scrollTop = prevGridScrollTop;
+    main.scrollTop = prevMainScrollTop;
+  }
+  const previewPanel = workspace.querySelector<HTMLElement>('.ytc-sf-preview-panel');
+  if (previewPanel) {
+    previewPanel.scrollTop = prevPreviewScrollTop;
+  }
 }
 
 /**
@@ -1418,6 +1596,7 @@ export function isSubscriptionFoldersPageOpen(): boolean {
  * 登録チャンネルフォルダ管理ページを開く
  */
 export function openSubscriptionFoldersPage(): void {
+  closeFullSidebarToMini();
   window.dispatchEvent(new CustomEvent('ytc-close-folder-feed'));
   closePlaylistDeck();
   closeSettingsModal();
@@ -1429,10 +1608,13 @@ export function openSubscriptionFoldersPage(): void {
 
   const page = ensurePageContainer();
   if (page) {
-    page.style.display = 'block';
+    page.style.display = 'flex';
   }
   window.scrollTo({ top: 0 });
   lastRenderKey = '';
+  lastRenderedViewKey = '';
+  lastRenderedFoldersRef = null;
+  lastRenderedNotifiedRef = null;
   renderPage();
 
   if (
@@ -1449,6 +1631,8 @@ export function openSubscriptionFoldersPage(): void {
 export function closeSubscriptionFoldersPage(): void {
   if (!pageOpen && !document.documentElement.dataset.ytcSubFoldersOpen) return;
   pageOpen = false;
+  clearSearchDebounceTimer();
+  channelPreview.close();
   activeDrag = null;
   clearDropHighlights();
   delete document.documentElement.dataset.ytcSubFoldersOpen;
@@ -1488,10 +1672,7 @@ export function applySubscriptionFoldersPage(
     return;
   }
 
-  if (pageOpen) {
-    const nextKey = buildRenderKey(settings);
-    if (nextKey !== lastRenderKey) {
-      renderPage();
-    }
+  if (pageOpen && !shouldSkipRender(settings)) {
+    renderPage();
   }
 }

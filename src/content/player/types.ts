@@ -1,0 +1,121 @@
+/** タイムスタンプ／チャプターの1項目 */
+export interface PlayerTimestampItem {
+  /** 秒数 */
+  seconds: number;
+  /** 表示用時刻文字列（例: "1:23"） */
+  timeText: string;
+  /** 表示ラベル（コメント本文またはチャプター名） */
+  label: string;
+  /** 種別 */
+  source: 'comment' | 'chapter';
+}
+
+/** MAIN ワールドから取得する動画メタデータ */
+export interface PlayerVideoMeta {
+  videoId: string;
+  title: string;
+  shortDescription: string;
+  duration: number;
+  /** 推定またはプレイヤー内部APIから取得した音声トラック言語コード（例: "ja", "en"） */
+  audioLang: string;
+  /** 動画チャプター一覧 */
+  chapters: PlayerTimestampItem[];
+  /** 広告再生中か */
+  isAdPlaying: boolean;
+}
+
+/** 字幕状態 */
+export interface PlayerCaptionState {
+  isOn: boolean;
+  hasCaptions: boolean;
+  languageCode: string;
+  isAutoTranslated: boolean;
+}
+
+/** ブリッジ要求アクション */
+export type PlayerBridgeAction =
+  | 'getVideoMeta'
+  | 'getCaptionState'
+  | 'setSubtitlesOff'
+  | 'setSubtitlesJapanese'
+  | 'toggleSubtitles';
+
+/** Content -> MAIN ブリッジリクエスト */
+export interface PlayerBridgeRequest {
+  source: 'kubedeck-player-cs';
+  requestId: string;
+  action: PlayerBridgeAction;
+}
+
+/** MAIN -> Content ブリッジレスポンス */
+export interface PlayerBridgeResponse {
+  source: 'kubedeck-player-main';
+  requestId: string;
+  ok: boolean;
+  data?: unknown;
+  error?: string;
+}
+
+/** SponsorBlock の1セグメント */
+export interface SponsorBlockSegment {
+  uuid: string;
+  start: number;
+  end: number;
+  category: string;
+}
+
+/** 秒数を M:SS または H:MM:SS 形式へ整形する */
+export function formatSecondsToTime(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+/** 時刻文字列（M:SS または H:MM:SS）を秒数へ変換する */
+export function parseTimeTextToSeconds(text: string): number | null {
+  const parts = text.trim().split(':').map((p) => Number(p));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  if (parts.length === 2) {
+    const [m, s] = parts;
+    if (s >= 60) return null;
+    return m * 60 + s;
+  }
+  if (parts.length === 3) {
+    const [h, m, s] = parts;
+    if (m >= 60 || s >= 60) return null;
+    return h * 3600 + m * 60 + s;
+  }
+  return null;
+}
+
+/** YouTube の視聴ページ上の #movie_player と <video> を取得する */
+export function getMoviePlayer(): HTMLElement | null {
+  return document.getElementById('movie_player');
+}
+
+export function getMainVideo(): HTMLVideoElement | null {
+  const player = getMoviePlayer();
+  const inPlayer = player?.querySelector<HTMLVideoElement>('video.html5-main-video');
+  if (inPlayer) return inPlayer;
+  return document.querySelector<HTMLVideoElement>('video.html5-main-video');
+}
+
+export function isAdCurrentlyPlaying(): boolean {
+  const player = getMoviePlayer();
+  if (!player) return false;
+  return (
+    player.classList.contains('ad-showing') ||
+    player.classList.contains('ad-interrupting')
+  );
+}
+
+export function getCurrentWatchVideoId(): string {
+  if (location.pathname !== '/watch') return '';
+  const v = new URLSearchParams(location.search).get('v');
+  return v ? v.trim() : '';
+}

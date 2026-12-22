@@ -3,6 +3,7 @@ import {
   DriveSyncConfigPatch,
   DriveSyncEnvelope,
   DriveSyncState,
+  hasTimestampConflict,
   SyncMessageResponse,
   SyncStatusSnapshot,
 } from '../shared/syncTypes';
@@ -260,7 +261,82 @@ export async function pullFromDrive(interactive = true): Promise<SyncMessageResp
 }
 
 /**
+ * Google Drive 上の設定ファイルのタイムスタンプのみを確認してローカル状態を更新する
+ * ※非対話呼び出し時の失敗では status や lastError を汚さず静かに返す
+ */
+export async function refreshRemoteTimestamp(
+  interactive = false,
+): Promise<SyncMessageResponse> {
+  const currentState = await loadDriveSyncState();
+  if (isSyncing || !hasAnyOAuthConfig(currentState)) {
+    return {
+      ok: true,
+      snapshot: await getSyncStatusSnapshot(),
+    };
+  }
+
+  try {
+    const remote = await withValidToken(currentState.customClientId, interactive, async (token) => {
+      const file = await findSettingsFile(token);
+      if (!file) return null;
+      const envelope = await downloadSettingsFile(token, file.id);
+      return { fileId: file.id, envelope };
+    });
+
+    if (!remote) {
+      await patchDriveSyncState({
+        driveFileId: null,
+        remoteUpdatedAt: null,
+        status: currentState.status === 'conflict' ? 'idle' : currentState.status,
+      });
+      return {
+        ok: true,
+        snapshot: await getSyncStatusSnapshot(),
+      };
+    }
+
+    const remoteUpdatedAt = remote.envelope.updatedAt;
+    const conflict = hasTimestampConflict(currentState.localUpdatedAt, remoteUpdatedAt);
+    const nextStatus: DriveSyncState['status'] = conflict
+      ? 'conflict'
+      : currentState.status === 'conflict'
+        ? 'idle'
+        : currentState.status;
+
+    await patchDriveSyncState({
+      driveFileId: remote.fileId,
+      remoteUpdatedAt,
+      status: nextStatus,
+    });
+
+    return {
+      ok: true,
+      conflictDetected: conflict,
+      snapshot: await getSyncStatusSnapshot(),
+    };
+  } catch (err) {
+    if (!interactive) {
+      return {
+        ok: true,
+        snapshot: await getSyncStatusSnapshot(),
+      };
+    }
+    const message = toErrorMessage(err);
+    await patchDriveSyncState({
+      status: err instanceof DriveAuthUnconfiguredError ? 'unconfigured' : 'error',
+      lastError: message,
+    });
+    return {
+      ok: false,
+      snapshot: await getSyncStatusSnapshot(),
+      error: message,
+    };
+  }
+}
+
+/**
  * リモートとローカルの更新日時を比較し、新しい方を優先して同期する
+ * ※誤差が1時間以上ある場合は自動上書きせずユーザー選択待ち（conflict）にする
  */
 export async function syncNow(interactive = true): Promise<SyncMessageResponse> {
   if (isSyncing) {
@@ -292,6 +368,24 @@ export async function syncNow(interactive = true): Promise<SyncMessageResponse> 
 
     const remoteUpdatedAt = remote.envelope.updatedAt;
     const localUpdatedAt = currentState.localUpdatedAt;
+
+    // タイムスタンプの誤差が1時間以上の場合は自動同期せずユーザーに選択させる
+    if (hasTimestampConflict(localUpdatedAt, remoteUpdatedAt)) {
+      await patchDriveSyncState({
+        status: 'conflict',
+        driveFileId: remote.fileId,
+        remoteUpdatedAt,
+        lastError: null,
+      });
+
+      return {
+        ok: true,
+        conflictDetected: true,
+        snapshot: await getSyncStatusSnapshot(),
+        message:
+          'Google Drive とローカルのタイムスタンプに1時間以上の差があります。ダウンロードするかアップロードするか選択してください。',
+      };
+    }
 
     if (remoteUpdatedAt > localUpdatedAt) {
       isApplyingRemote = true;
@@ -369,6 +463,7 @@ export async function signOutDrive(): Promise<SyncMessageResponse> {
   await patchDriveSyncState({
     enabled: false,
     driveFileId: null,
+    remoteUpdatedAt: null,
     status: hasConfig ? 'idle' : 'unconfigured',
     lastError: null,
   });
@@ -392,6 +487,10 @@ function scheduleAutoPush(): void {
     void (async () => {
       const state = await loadDriveSyncState();
       if (!state.enabled || !state.autoSync || !hasAnyOAuthConfig(state)) {
+        return;
+      }
+      // 競合解決前は意図しない上書きを防ぐため自動アップロードしない
+      if (state.status === 'conflict') {
         return;
       }
       await pushToDrive(false);

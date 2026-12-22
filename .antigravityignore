@@ -1,0 +1,18 @@
+# ルート直下のビルド成果物
+options.js
+content.js
+content.css
+background.js
+playlistPreviewMain.js
+options.css
+options.html
+manifest.json
+
+# 依存関係・アセット・今後のビルド出力先
+package-lock.json
+icons/
+public/
+dist/
+
+# 巨大な静的データファイル
+src/shared/presetFolderChannels.ts

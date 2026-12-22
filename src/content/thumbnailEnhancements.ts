@@ -492,13 +492,56 @@ function syncQuickAddButtonVisual(
   }
 
   const nextTitle = isAdded
-    ? `「${playlistTitle || '選択中の再生リスト'}」に登録済み（クリックで解除）`
+    ? `${playlistTitle || '選択中の再生リスト'} 後で見るに追加済み（クリックで解除）`
     : playlistId
-      ? `「${playlistTitle || playlistId}」に直接登録`
-      : 'クリックして登録先の再生リストを設定';
+      ? `${playlistTitle || playlistId} 後で見るに追加`
+      : 'クリックして「後で見る」の再生リストを設定';
   if (btn.title !== nextTitle) {
     btn.title = nextTitle;
   }
+}
+
+/**
+ * 同一動画IDを持つすべてのクイック登録ボタンの表示状態を同期する
+ */
+function syncAllQuickAddButtonsForVideo(
+  videoId: string,
+  isAdded: boolean,
+  playlistId: string,
+  playlistTitle: string,
+): void {
+  document.querySelectorAll<HTMLButtonElement>(`.${QUICK_ADD_BTN_CLASS}`).forEach((el) => {
+    if (el.dataset.ytcVideoId === videoId) {
+      syncQuickAddButtonVisual(el, isAdded, playlistId, playlistTitle);
+    }
+  });
+}
+
+/**
+ * 指定動画が現在の「後で見る」対象再生リストに追加済みか判定する
+ */
+export function isVideoInQuickAddPlaylist(videoId: string): boolean {
+  return addedVideoIds.has(videoId);
+}
+
+/**
+ * 任意のサムネイルコンテナにホームと同じ「後で見る」ボタンを付与・同期する
+ */
+export function attachQuickAddButton(
+  thumbHost: HTMLElement,
+  videoId: string,
+  settings: ExtensionSettings,
+  onLoaded?: () => void,
+): void {
+  if (settings.quickAddPlaylistId !== lastTargetPlaylistId) {
+    lastTargetPlaylistId = settings.quickAddPlaylistId;
+    loadedPlaylistId = '';
+    addedVideoIds.clear();
+  }
+  if (settings.quickAddPlaylistEnabled && settings.quickAddPlaylistId) {
+    syncTargetPlaylistMembership(settings.quickAddPlaylistId, onLoaded);
+  }
+  ensureQuickAddButton(thumbHost, videoId, settings);
 }
 
 /**
@@ -553,7 +596,7 @@ function ensureQuickAddButton(
           }),
         );
         addedVideoIds.delete(vId);
-        syncQuickAddButtonVisual(btn, false, targetId, targetTitle);
+        syncAllQuickAddButtonsForVideo(vId, false, targetId, targetTitle);
       } else {
         window.dispatchEvent(
           new CustomEvent('ytc-add-to-playlist', {
@@ -561,7 +604,7 @@ function ensureQuickAddButton(
           }),
         );
         addedVideoIds.add(vId);
-        syncQuickAddButtonVisual(btn, true, targetId, targetTitle);
+        syncAllQuickAddButtonsForVideo(vId, true, targetId, targetTitle);
       }
     });
     thumbHost.appendChild(btn);
@@ -585,10 +628,12 @@ function ensureQuickAddButton(
 export function applyThumbnailEnhancements(
   settings: ExtensionSettings,
   onLookupLoaded?: () => void,
+  root: ParentNode = document,
 ): void {
   if (onLookupLoaded) {
     latestLookupLoadedCallback = onLookupLoaded;
   }
+  const isFullDocument = root === document;
   // 登録先再生リストが切り替わったら追加済みマークをリセットする
   if (settings.quickAddPlaylistId !== lastTargetPlaylistId) {
     lastTargetPlaylistId = settings.quickAddPlaylistId;
@@ -601,12 +646,12 @@ export function applyThumbnailEnhancements(
   }
 
   // クイック登録ボタン OFF 時はすべて削除
-  if (!settings.quickAddPlaylistEnabled) {
+  if (isFullDocument && !settings.quickAddPlaylistEnabled) {
     document.querySelectorAll(`.${QUICK_ADD_BTN_CLASS}`).forEach((el) => el.remove());
   }
 
   // L 字ライン OFF 時は属性をすべて除去
-  if (!settings.showSubscriptionStatusLine) {
+  if (isFullDocument && !settings.showSubscriptionStatusLine) {
     document
       .querySelectorAll<HTMLElement>('[data-ytc-sub-line]')
       .forEach((el) => delete el.dataset.ytcSubLine);
@@ -615,7 +660,7 @@ export function applyThumbnailEnhancements(
   const folders = settings.subscriptionFolders.folders;
   const hasAnyFolderChannels = folders.some((f) => f.channelKeys.length > 0);
 
-  if (!hasAnyFolderChannels) {
+  if (isFullDocument && !hasAnyFolderChannels) {
     document.querySelectorAll(`.${FOLDER_BADGE_CLASS}`).forEach((el) => el.remove());
   }
 
@@ -643,7 +688,7 @@ export function applyThumbnailEnhancements(
     ? getFolderLookup(folders, getCachedSubscribedChannels())
     : null;
 
-  const cards = document.querySelectorAll<HTMLElement>(CARD_SELECTORS);
+  const cards = root.querySelectorAll<HTMLElement>(CARD_SELECTORS);
   cards.forEach((card) => {
     // 入れ子になったショートカード（v2 内の lockup 等）の二重処理を防止する
     if (isShortsCard(card) && card.parentElement?.closest(SHORTS_CARD_SELECTOR)) {

@@ -1,13 +1,19 @@
+import {
+  normalizeTagName,
+  pruneUnusedTagVideos,
+  trimTagEntries,
+} from '../shared/storage';
 import { CollectedTagEntry, ExtensionSettings } from '../shared/types';
 
 export interface CurrentVideoTags {
   videoId: string;
   title: string;
-  hashtags: string[];
-  videoTags: string[];
+  /** ハッシュタグとバックタグを統合した正規化タグ一覧 */
+  tags: string[];
 }
 
-const MAX_TAG_ENTRIES = 500;
+/** 1タグあたりに保持する使用動画IDの最大件数 */
+const MAX_VIDEOS_PER_TAG = 50;
 
 let currentVideoTags: CurrentVideoTags | null = null;
 let lastCollectedVideoId = '';
@@ -113,45 +119,50 @@ function readHashtagsFromDom(): string[] {
 }
 
 /**
- * 既存のタグ一覧に新規取得タグをマージする
+ * 既存の統合タグ一覧に新規取得タグをマージし、使用動画IDを紐づけて上限を超えた古いものから削除する
  */
 function mergeTagList(
   existing: CollectedTagEntry[],
   incoming: string[],
+  videoId: string,
   now: number,
+  maxEntries: number,
 ): CollectedTagEntry[] {
   if (incoming.length === 0) return existing;
 
   const byKey = new Map<string, CollectedTagEntry>();
   for (const entry of existing) {
-    byKey.set(entry.tag.toLowerCase(), { ...entry });
+    byKey.set(entry.tag.toLowerCase(), {
+      ...entry,
+      videoIds: Array.isArray(entry.videoIds) ? [...entry.videoIds] : [],
+    });
   }
 
   for (const rawTag of incoming) {
-    const tag = rawTag.trim();
+    const tag = normalizeTagName(rawTag);
     if (!tag) continue;
     const key = tag.toLowerCase();
     const current = byKey.get(key);
     if (current) {
       current.count += 1;
       current.lastSeenAt = now;
+      if (videoId) {
+        current.videoIds = [
+          videoId,
+          ...current.videoIds.filter((id) => id !== videoId),
+        ].slice(0, MAX_VIDEOS_PER_TAG);
+      }
     } else {
       byKey.set(key, {
         tag,
         count: 1,
         lastSeenAt: now,
+        videoIds: videoId ? [videoId] : [],
       });
     }
   }
 
-  const list = Array.from(byKey.values());
-  if (list.length <= MAX_TAG_ENTRIES) return list;
-
-  list.sort((a, b) => {
-    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
-    return b.lastSeenAt - a.lastSeenAt;
-  });
-  return list.slice(0, MAX_TAG_ENTRIES);
+  return trimTagEntries(Array.from(byKey.values()), maxEntries);
 }
 
 /**
@@ -213,42 +224,52 @@ export function collectVideoTagsOnWatchPage(
           : '';
 
       const rawKeywords = Array.isArray(videoDetails?.keywords) ? videoDetails.keywords : [];
-      const videoTagsSeen = new Set<string>();
-      const videoTags: string[] = [];
-      for (const kw of rawKeywords) {
-        if (typeof kw !== 'string') continue;
-        const trimmed = kw.trim();
-        if (!trimmed) continue;
-        const key = trimmed.toLowerCase();
-        if (videoTagsSeen.has(key)) continue;
-        videoTagsSeen.add(key);
-        videoTags.push(trimmed);
-      }
 
-      const hashtagSeen = new Set<string>();
-      const hashtags: string[] = [];
-      for (const h of [...extractHashtagsFromText(shortDescription), ...readHashtagsFromDom()]) {
-        const key = h.toLowerCase();
-        if (hashtagSeen.has(key)) continue;
-        hashtagSeen.add(key);
-        hashtags.push(h);
+      // ハッシュタグと裏側バックタグを1つの括りに統合して重複排除する
+      const tagSeen = new Set<string>();
+      const tags: string[] = [];
+      const candidates = [
+        ...extractHashtagsFromText(shortDescription),
+        ...readHashtagsFromDom(),
+        ...rawKeywords.filter((kw): kw is string => typeof kw === 'string'),
+      ];
+      for (const raw of candidates) {
+        const tag = normalizeTagName(raw);
+        if (!tag) continue;
+        const key = tag.toLowerCase();
+        if (tagSeen.has(key)) continue;
+        tagSeen.add(key);
+        tags.push(tag);
       }
 
       currentVideoTags = {
         videoId,
         title,
-        hashtags,
-        videoTags,
+        tags,
       };
       lastCollectedVideoId = videoId;
 
-      if (settings.tagCollection.autoCollect && (hashtags.length > 0 || videoTags.length > 0)) {
+      if (settings.tagCollection.autoCollect && tags.length > 0) {
         const now = Date.now();
+        const nextTags = mergeTagList(
+          settings.tagCollection.tags,
+          tags,
+          videoId,
+          now,
+          settings.tagCollection.maxEntries,
+        );
+        const nextVideos = pruneUnusedTagVideos(nextTags, {
+          ...settings.tagCollection.videos,
+          [videoId]: {
+            title: title || videoId,
+            lastSeenAt: now,
+          },
+        });
         onUpdateSettings({
           tagCollection: {
             ...settings.tagCollection,
-            hashtags: mergeTagList(settings.tagCollection.hashtags, hashtags, now),
-            videoTags: mergeTagList(settings.tagCollection.videoTags, videoTags, now),
+            tags: nextTags,
+            videos: nextVideos,
           },
         });
       }

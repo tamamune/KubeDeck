@@ -6,12 +6,16 @@ import {
   getCachedSubscribedChannels,
   SubscriptionVideoItem,
 } from './subscriptionsFetcher';
+import { attachQuickAddButton, isVideoInQuickAddPlaylist } from './thumbnailEnhancements';
 
 const SECTION_ID = 'ytc-custom-notifications-section';
 const BADGE_CLASS = 'ytc-notif-custom-badge';
+const TAB_ATTR = 'data-ytc-notif-tab';
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const MAX_DISPLAY_ITEMS = 30;
 const MAX_SEEN_IDS = 200;
+
+type NotificationTab = 'kubedeck' | 'youtube';
 
 interface MatchedNotificationItem {
   video: SubscriptionVideoItem;
@@ -26,6 +30,16 @@ let cachedVideos: SubscriptionVideoItem[] = [];
 let lastCheckedAt = 0;
 let fetching = false;
 let lastPanelRenderKey = '';
+let activeNotifTab: NotificationTab = 'kubedeck';
+
+/**
+ * 通知コンテナに付与したタブ切り替え属性をすべて解除する
+ */
+function clearNotificationTabAttr(): void {
+  document.querySelectorAll<HTMLElement>(`[${TAB_ATTR}]`).forEach((el) => {
+    el.removeAttribute(TAB_ATTR);
+  });
+}
 
 /**
  * チャンネルURL・IDを比較用の正規化キーに変換する
@@ -210,21 +224,36 @@ function renderNotificationPanelSection(
 
   if (!isEnabled) {
     existing?.remove();
+    clearNotificationTabAttr();
     lastPanelRenderKey = '';
     return;
+  }
+
+  const mountTarget =
+    menu.querySelector<HTMLElement>('#sections') ??
+    menu.querySelector<HTMLElement>('#container') ??
+    menu;
+
+  if (mountTarget.getAttribute(TAB_ATTR) !== activeNotifTab) {
+    mountTarget.setAttribute(TAB_ATTR, activeNotifTab);
   }
 
   const seenSet = new Set(cn.seenVideoIds);
   const unreadCount = items.filter((item) => !seenSet.has(item.video.videoId)).length;
   const renderKey = JSON.stringify({
+    tab: activeNotifTab,
     fetching,
     total: items.length,
     unreadCount,
+    quickAddEnabled: settings.quickAddPlaylistEnabled,
+    quickAddPlaylistId: settings.quickAddPlaylistId,
+    quickAddPlaylistTitle: settings.quickAddPlaylistTitle,
     ids: items.slice(0, MAX_DISPLAY_ITEMS).map((i) => ({
       id: i.video.videoId,
       ch: i.matchedChannel,
       kw: i.matchedKeyword,
       seen: seenSet.has(i.video.videoId),
+      added: isVideoInQuickAddPlaylist(i.video.videoId),
     })),
   });
 
@@ -233,136 +262,193 @@ function renderNotificationPanelSection(
   }
   lastPanelRenderKey = renderKey;
 
-  const mountTarget =
-    menu.querySelector<HTMLElement>('#sections') ??
-    menu.querySelector<HTMLElement>('#container') ??
-    menu;
-
   const section = existing ?? document.createElement('section');
   section.id = SECTION_ID;
+  section.dataset.activeTab = activeNotifTab;
   section.innerHTML = '';
 
-  const header = document.createElement('div');
-  header.className = 'ytc-cn-header';
+  const tabBar = document.createElement('div');
+  tabBar.className = 'ytc-cn-tabs';
+  tabBar.setAttribute('role', 'tablist');
 
-  const titleWrap = document.createElement('div');
-  titleWrap.className = 'ytc-cn-title-wrap';
-  const title = document.createElement('span');
-  title.className = 'ytc-cn-title';
-  title.textContent = 'KubeDeck 通知';
-  const countBadge = document.createElement('span');
-  countBadge.className = `ytc-cn-count${unreadCount > 0 ? ' has-unread' : ''}`;
-  countBadge.textContent =
-    unreadCount > 0 ? `未読 ${unreadCount} / ${items.length}` : `${items.length} 件`;
-  titleWrap.append(title, countBadge);
+  const createTabButton = (tab: NotificationTab, label: string, badgeCount?: number): HTMLButtonElement => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `ytc-cn-tab${activeNotifTab === tab ? ' is-active' : ''}`;
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', String(activeNotifTab === tab));
 
-  const actions = document.createElement('div');
-  actions.className = 'ytc-cn-actions';
+    const labelSpan = document.createElement('span');
+    labelSpan.textContent = label;
+    btn.appendChild(labelSpan);
 
-  const refreshBtn = document.createElement('button');
-  refreshBtn.type = 'button';
-  refreshBtn.className = 'ytc-cn-btn';
-  refreshBtn.disabled = fetching;
-  refreshBtn.textContent = fetching ? '確認中...' : '更新';
-  refreshBtn.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    void checkRecentVideos(true);
-  });
-
-  const markReadBtn = document.createElement('button');
-  markReadBtn.type = 'button';
-  markReadBtn.className = 'ytc-cn-btn';
-  markReadBtn.disabled = unreadCount === 0;
-  markReadBtn.textContent = 'すべて既読';
-  markReadBtn.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    markAllSeen(items);
-  });
-
-  const settingsBtn = document.createElement('button');
-  settingsBtn.type = 'button';
-  settingsBtn.className = 'ytc-cn-btn';
-  settingsBtn.textContent = '設定';
-  settingsBtn.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    openSettingsModal('notifications');
-  });
-
-  actions.append(refreshBtn, markReadBtn, settingsBtn);
-  header.append(titleWrap, actions);
-  section.appendChild(header);
-
-  const list = document.createElement('div');
-  list.className = 'ytc-cn-list';
-
-  if (fetching && items.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'ytc-cn-empty';
-    empty.textContent = '新着動画を確認しています...';
-    list.appendChild(empty);
-  } else if (items.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'ytc-cn-empty';
-    empty.textContent = '該当する新着通知はありません。';
-    list.appendChild(empty);
-  } else {
-    for (const item of items.slice(0, MAX_DISPLAY_ITEMS)) {
-      const isUnread = !seenSet.has(item.video.videoId);
-      const row = document.createElement('a');
-      row.className = `ytc-cn-item${isUnread ? ' is-unread' : ''}`;
-      row.href = item.video.watchUrl;
-      row.addEventListener('click', () => {
-        markVideoSeen(item.video.videoId);
-      });
-
-      const dot = document.createElement('span');
-      dot.className = 'ytc-cn-unread-dot';
-
-      const thumb = document.createElement('img');
-      thumb.className = 'ytc-cn-thumb';
-      thumb.src = item.video.thumbnailUrl;
-      thumb.alt = '';
-      thumb.loading = 'lazy';
-
-      const textWrap = document.createElement('div');
-      textWrap.className = 'ytc-cn-item-text';
-
-      const videoTitle = document.createElement('div');
-      videoTitle.className = 'ytc-cn-item-title';
-      videoTitle.textContent = item.video.title;
-      videoTitle.title = item.video.title;
-
-      const meta = document.createElement('div');
-      meta.className = 'ytc-cn-item-meta';
-      meta.textContent = [item.video.channelName, item.video.publishedText]
-        .filter(Boolean)
-        .join(' • ');
-
-      const tagsRow = document.createElement('div');
-      tagsRow.className = 'ytc-cn-reason-row';
-      if (item.matchedChannel) {
-        const pill = document.createElement('span');
-        pill.className = 'ytc-cn-pill is-channel';
-        pill.textContent = '通知チャンネル';
-        tagsRow.appendChild(pill);
-      }
-      if (item.matchedKeyword) {
-        const pill = document.createElement('span');
-        pill.className = 'ytc-cn-pill is-keyword';
-        pill.textContent = `キーワード: ${item.matchedKeyword}`;
-        tagsRow.appendChild(pill);
-      }
-
-      textWrap.append(videoTitle, meta, tagsRow);
-      row.append(dot, thumb, textWrap);
-      list.appendChild(row);
+    if (badgeCount && badgeCount > 0) {
+      const badge = document.createElement('span');
+      badge.className = 'ytc-cn-tab-badge';
+      badge.textContent = badgeCount > 99 ? '99+' : String(badgeCount);
+      btn.appendChild(badge);
     }
-  }
 
-  section.appendChild(list);
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (activeNotifTab === tab) return;
+      activeNotifTab = tab;
+      const scrollContainer = menu.querySelector<HTMLElement>('#container');
+      if (scrollContainer) {
+        scrollContainer.scrollTop = 0;
+      }
+      renderNow();
+    });
+
+    return btn;
+  };
+
+  tabBar.append(
+    createTabButton('kubedeck', 'KubeDeck', unreadCount),
+    createTabButton('youtube', 'YouTube'),
+  );
+  section.appendChild(tabBar);
+
+  if (activeNotifTab === 'kubedeck') {
+    const body = document.createElement('div');
+    body.className = 'ytc-cn-body';
+
+    const header = document.createElement('div');
+    header.className = 'ytc-cn-header';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'ytc-cn-title-wrap';
+    const title = document.createElement('span');
+    title.className = 'ytc-cn-title';
+    title.textContent = 'KubeDeck 通知';
+    const countBadge = document.createElement('span');
+    countBadge.className = `ytc-cn-count${unreadCount > 0 ? ' has-unread' : ''}`;
+    countBadge.textContent =
+      unreadCount > 0 ? `未読 ${unreadCount} / ${items.length}` : `${items.length} 件`;
+    titleWrap.append(title, countBadge);
+
+    const actions = document.createElement('div');
+    actions.className = 'ytc-cn-actions';
+
+    const refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'ytc-cn-btn';
+    refreshBtn.disabled = fetching;
+    refreshBtn.textContent = fetching ? '確認中...' : '更新';
+    refreshBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void checkRecentVideos(true);
+    });
+
+    const markReadBtn = document.createElement('button');
+    markReadBtn.type = 'button';
+    markReadBtn.className = 'ytc-cn-btn';
+    markReadBtn.disabled = unreadCount === 0;
+    markReadBtn.textContent = 'すべて既読';
+    markReadBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      markAllSeen(items);
+    });
+
+    const settingsBtn = document.createElement('button');
+    settingsBtn.type = 'button';
+    settingsBtn.className = 'ytc-cn-btn';
+    settingsBtn.textContent = '設定';
+    settingsBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openSettingsModal('notifications');
+    });
+
+    actions.append(refreshBtn, markReadBtn, settingsBtn);
+    header.append(titleWrap, actions);
+    body.appendChild(header);
+
+    const list = document.createElement('div');
+    list.className = 'ytc-cn-list';
+
+    if (fetching && items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'ytc-cn-empty';
+      empty.textContent = '新着動画を確認しています...';
+      list.appendChild(empty);
+    } else if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'ytc-cn-empty';
+      empty.textContent = '該当する新着通知はありません。';
+      list.appendChild(empty);
+    } else {
+      for (const item of items.slice(0, MAX_DISPLAY_ITEMS)) {
+        const isUnread = !seenSet.has(item.video.videoId);
+        const row = document.createElement('a');
+        row.className = `ytc-cn-item${isUnread ? ' is-unread' : ''}`;
+        row.href = item.video.watchUrl;
+        row.addEventListener('click', (e) => {
+          if ((e.target as HTMLElement | null)?.closest('.ytc-quick-pl-btn')) {
+            return;
+          }
+          markVideoSeen(item.video.videoId);
+        });
+
+        const dot = document.createElement('span');
+        dot.className = 'ytc-cn-unread-dot';
+
+        const thumbWrap = document.createElement('div');
+        thumbWrap.className = 'ytc-cn-thumb-wrap';
+
+        const thumb = document.createElement('img');
+        thumb.className = 'ytc-cn-thumb';
+        thumb.src = item.video.thumbnailUrl;
+        thumb.alt = '';
+        thumb.loading = 'lazy';
+        thumbWrap.appendChild(thumb);
+
+        const textWrap = document.createElement('div');
+        textWrap.className = 'ytc-cn-item-text';
+
+        const videoTitle = document.createElement('div');
+        videoTitle.className = 'ytc-cn-item-title';
+        videoTitle.textContent = item.video.title;
+        videoTitle.title = item.video.title;
+
+        const meta = document.createElement('div');
+        meta.className = 'ytc-cn-item-meta';
+        meta.textContent = [item.video.channelName, item.video.publishedText]
+          .filter(Boolean)
+          .join(' • ');
+
+        const tagsRow = document.createElement('div');
+        tagsRow.className = 'ytc-cn-reason-row';
+        if (item.matchedChannel) {
+          const pill = document.createElement('span');
+          pill.className = 'ytc-cn-pill is-channel';
+          pill.textContent = '通知チャンネル';
+          tagsRow.appendChild(pill);
+        }
+        if (item.matchedKeyword) {
+          const pill = document.createElement('span');
+          pill.className = 'ytc-cn-pill is-keyword';
+          pill.textContent = `キーワード: ${item.matchedKeyword}`;
+          tagsRow.appendChild(pill);
+        }
+
+        textWrap.append(videoTitle, meta, tagsRow);
+        row.append(dot, thumbWrap, textWrap);
+        if (settings.quickAddPlaylistEnabled && item.video.videoId) {
+          attachQuickAddButton(row, item.video.videoId, settings, () => {
+            renderNow();
+          });
+        }
+        list.appendChild(row);
+      }
+    }
+
+    body.appendChild(list);
+    section.appendChild(body);
+  }
 
   if (section.parentElement !== mountTarget || mountTarget.firstChild !== section) {
     mountTarget.insertBefore(section, mountTarget.firstChild);
@@ -410,6 +496,9 @@ function renderNow(): void {
   const menu = findNotificationMenuRenderer();
   if (menu && isVisible(menu)) {
     renderNotificationPanelSection(menu, latestSettings, items);
+  } else {
+    // 通知パネルが閉じられたら次回オープン時のデフォルトを KubeDeck タブに戻す
+    activeNotifTab = 'kubedeck';
   }
 }
 

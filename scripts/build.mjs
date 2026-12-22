@@ -5,31 +5,36 @@ import { build } from 'vite';
 import { writeAllIcons } from './generate-icons.mjs';
 
 const rootDir = process.cwd();
+const distDir = path.resolve(rootDir, 'dist');
 
 async function runBuild() {
-  // 1. アイコンPNGを public/icons に生成し、ルートの icons/ にもコピー
+  // 0. 出力先ディレクトリ（dist/）を初期化
+  fs.rmSync(distDir, { recursive: true, force: true });
+  fs.mkdirSync(distDir, { recursive: true });
+
+  // 1. アイコンPNGを public/icons に生成
   const iconsSrcDir = path.resolve(rootDir, 'public/icons');
   writeAllIcons(iconsSrcDir);
 
-  // 2. ルートへ manifest.json と icons/ をコピー
-  fs.mkdirSync(path.resolve(rootDir, 'icons'), { recursive: true });
+  // 2. dist/ へ manifest.json と icons/ をコピー
+  fs.mkdirSync(path.resolve(distDir, 'icons'), { recursive: true });
   fs.copyFileSync(
     path.resolve(rootDir, 'public/manifest.json'),
-    path.resolve(rootDir, 'manifest.json'),
+    path.resolve(distDir, 'manifest.json'),
   );
   for (const size of [16, 48, 128]) {
     fs.copyFileSync(
       path.resolve(iconsSrcDir, `icon${size}.png`),
-      path.resolve(rootDir, `icons/icon${size}.png`),
+      path.resolve(distDir, `icons/icon${size}.png`),
     );
   }
 
-  // 3. Content Script を IIFE 単一ファイルとしてルートの content.js へビルド
+  // 3. Content Script を IIFE 単一ファイルとして dist/content.js へビルド
   await build({
     root: rootDir,
     publicDir: false,
     build: {
-      outDir: rootDir,
+      outDir: distDir,
       emptyOutDir: false,
       lib: {
         entry: path.resolve(rootDir, 'src/content/index.ts'),
@@ -45,12 +50,12 @@ async function runBuild() {
     },
   });
 
-  // 4. MAIN ワールド用再生リストネイティブプレビューをルートの playlistPreviewMain.js へビルド
+  // 4. MAIN ワールド用再生リストネイティブプレビューを dist/playlistPreviewMain.js へビルド
   await build({
     root: rootDir,
     publicDir: false,
     build: {
-      outDir: rootDir,
+      outDir: distDir,
       emptyOutDir: false,
       lib: {
         entry: path.resolve(rootDir, 'src/content/playlistPreviewMain.ts'),
@@ -66,18 +71,18 @@ async function runBuild() {
     },
   });
 
-  // 5. Content Script 用 CSS をルートの content.css へコピー
+  // 5. Content Script 用 CSS を dist/content.css へコピー
   fs.copyFileSync(
     path.resolve(rootDir, 'src/content/content.css'),
-    path.resolve(rootDir, 'content.css'),
+    path.resolve(distDir, 'content.css'),
   );
 
-  // 6. Background Service Worker を単一 ES モジュールとしてルートの background.js へビルド
+  // 6. Background Service Worker を単一 ES モジュールとして dist/background.js へビルド
   await build({
     root: rootDir,
     publicDir: false,
     build: {
-      outDir: rootDir,
+      outDir: distDir,
       emptyOutDir: false,
       lib: {
         entry: path.resolve(rootDir, 'src/background/index.ts'),
@@ -92,7 +97,7 @@ async function runBuild() {
     },
   });
 
-  // 7. Options 画面（Google Drive 同期設定）をルートの options.js / options.html / options.css へビルド・コピー
+  // 7. Options 画面（Google Drive 同期設定）を dist/options.js / options.html / options.css へビルド・コピー
   await build({
     root: rootDir,
     publicDir: false,
@@ -101,7 +106,7 @@ async function runBuild() {
       'process.env.NODE_ENV': JSON.stringify('production'),
     },
     build: {
-      outDir: rootDir,
+      outDir: distDir,
       emptyOutDir: false,
       lib: {
         entry: path.resolve(rootDir, 'src/options/index.tsx'),
@@ -118,14 +123,14 @@ async function runBuild() {
 
   fs.copyFileSync(
     path.resolve(rootDir, 'public/options.html'),
-    path.resolve(rootDir, 'options.html'),
+    path.resolve(distDir, 'options.html'),
   );
   fs.copyFileSync(
     path.resolve(rootDir, 'src/options/options.css'),
-    path.resolve(rootDir, 'options.css'),
+    path.resolve(distDir, 'options.css'),
   );
 
-  console.log('Chrome拡張機能のビルドが完了しました: ルートディレクトリ');
+  console.log('Chrome拡張機能のビルドが完了しました: dist/');
 }
 
 runBuild().catch((err) => {

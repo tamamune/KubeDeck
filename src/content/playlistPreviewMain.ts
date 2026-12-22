@@ -1,3 +1,5 @@
+import { initPlayerMainBridge } from './player/playerMainBridge';
+
 const PREVIEW_DELAY_MS = 350;
 
 interface YtPlaylistRendererElement extends HTMLElement {
@@ -565,6 +567,8 @@ function bootstrap(): void {
   const observer = new MutationObserver(() => {
     scheduleBind();
   });
+
+  initPlayerMainBridge();
 
   if (document.body) {
     observer.observe(document.body, { childList: true, subtree: true });

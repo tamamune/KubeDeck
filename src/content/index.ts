@@ -4,6 +4,11 @@ import { applyAccountMyPageMenu, closeAccountMyPageMenu } from './accountMyPageM
 import { applyCustomNotifications } from './customNotifications';
 import { applyDummyThumbnails } from './dummyThumbnails';
 import { applyLayoutSettings, resetLayoutNavigationState } from './layout';
+import {
+  applyPlayerFeatures,
+  onPlayerNavigateFinish,
+  onPlayerNavigateStart,
+} from './player';
 import { applyPlaylistDeck, closePlaylistDeck } from './playlistDeck';
 import { closeSettingsModal, syncSettingsModalState } from './settingsModal';
 import { applyHeaderCustomizations, applySidebarCustomizations } from './sidebarCustomize';
@@ -15,10 +20,6 @@ import {
   applySubscriptionFoldersPage,
   closeSubscriptionFoldersPage,
 } from './subscriptionFoldersPage';
-import {
-  applySubscriptionHoverMenu,
-  closeSubscriptionHoverMenu,
-} from './subscriptionHoverMenu';
 import { applySubscriptionSidebarTree } from './subscriptionSidebarTree';
 import {
   getCachedSubscribedChannelLookup,
@@ -29,8 +30,18 @@ import { applyTagBarSettings, closeFeedFilterPopover } from './tagBar';
 import { applyThumbnailEnhancements } from './thumbnailEnhancements';
 import { collectVideoTagsOnWatchPage } from './videoTagCollector';
 
+const OWN_MUTATION_SELECTOR =
+  '.ytc-chip-tools, .ytc-supplement-short, [data-ytc-moved-short="true"], .ytc-playlist-toolbar-host, #ytc-custom-page, #ytc-sub-folders-page, #ytc-sub-folder-feed-page, #ytc-sidebar-subs-section, #ytc-sidebar-sub-folders, .ytc-sst-accordion-toggle, #ytc-custom-notifications-section, .ytc-notif-custom-badge, .ytc-sidebar-playlists-entry, .ytc-mini-sidebar-playlists-entry, .ytc-sidebar-settings-entry, .ytc-mini-sidebar-settings-entry, .ytc-pl-menu-popup, .ytc-account-mypage-btn, .ytc-account-subs-btn, .ytc-account-other-btn, #ytc-account-mypage-popup, #ytc-settings-modal-backdrop, #ytc-feed-filter-popover, #ytc-sub-weekly-view, .ytc-quick-pl-btn, .ytc-folder-badge, .ytc-ts-btn, .ytc-ts-popup, .ytc-float-comments, .ytc-sub-lang-btn, .ytc-endscreen-overlay, .ytc-sb-bar-overlay, .ytc-sb-toast, .ytc-sb-manual-btn, .ytc-mini-player, .ytc-reminder-overlay, ytd-video-preview, ytd-video-preview-loader, #video-preview';
+
+const APPLY_MIN_INTERVAL_MS = 100;
+const RESIZE_DEBOUNCE_MS = 120;
+
 let activeSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 let rafScheduled = false;
+let applyTimer: number | null = null;
+let resizeTimer: number | null = null;
+let lastApplyAt = 0;
+let pendingSelfSaves = 0;
 
 /**
  * 列数設定を更新して即時反映・保存する
@@ -41,6 +52,7 @@ function updateSettings(patch: Partial<ExtensionSettings>): void {
     ...patch,
   };
   applyAll();
+  pendingSelfSaves++;
   void saveSettings(activeSettings);
 }
 
@@ -48,6 +60,9 @@ function updateSettings(patch: Partial<ExtensionSettings>): void {
  * 現在の設定をYouTube画面に適用する
  */
 function applyAll(): void {
+  const subFoldersOpen = document.documentElement.dataset.ytcSubFoldersOpen === 'true';
+  const subFolderFeedOpen = document.documentElement.dataset.ytcSubFolderFeedOpen === 'true';
+
   if (
     activeSettings.feedFilter.subscriptionFilter !== 'all' &&
     !getCachedSubscribedChannelLookup()
@@ -55,57 +70,78 @@ function applyAll(): void {
     void loadSubscribedChannels().then(() => scheduleApply());
   }
 
-  applyLayoutSettings(activeSettings);
-  applySubscriptionWeeklyView(activeSettings, updateSettings);
-  applyTagBarSettings(
-    {
-      gridColumns: activeSettings.gridColumns,
-      shortsColumns: activeSettings.shortsColumns,
-      feedFilter: activeSettings.feedFilter,
-      refreshing:
-        document.documentElement.dataset.ytcSubWeeklyActive === 'true' &&
-        isSubscriptionWeeklyRefreshing(),
-    },
-    {
-      onChangeGridColumns: (gridColumns) => updateSettings({ gridColumns }),
-      onChangeShortsColumns: (shortsColumns) => updateSettings({ shortsColumns }),
-      onChangeFeedFilter: (patch) =>
-        updateSettings({
-          feedFilter: {
-            ...activeSettings.feedFilter,
-            ...patch,
-          },
-        }),
-      onRefresh: () => {
-        if (document.documentElement.dataset.ytcSubWeeklyActive === 'true') {
-          refreshSubscriptionWeeklyView();
-          scheduleApply();
-        } else {
-          location.reload();
-        }
+  if (!subFoldersOpen && !subFolderFeedOpen) {
+    applyLayoutSettings(activeSettings);
+    applySubscriptionWeeklyView(activeSettings, updateSettings);
+    applyTagBarSettings(
+      {
+        gridColumns: activeSettings.gridColumns,
+        shortsColumns: activeSettings.shortsColumns,
+        feedFilter: activeSettings.feedFilter,
+        refreshing:
+          document.documentElement.dataset.ytcSubWeeklyActive === 'true' &&
+          isSubscriptionWeeklyRefreshing(),
       },
-    },
-  );
+      {
+        onChangeGridColumns: (gridColumns) => updateSettings({ gridColumns }),
+        onChangeShortsColumns: (shortsColumns) => updateSettings({ shortsColumns }),
+        onChangeFeedFilter: (patch) =>
+          updateSettings({
+            feedFilter: {
+              ...activeSettings.feedFilter,
+              ...patch,
+            },
+          }),
+        onRefresh: () => {
+          if (document.documentElement.dataset.ytcSubWeeklyActive === 'true') {
+            refreshSubscriptionWeeklyView();
+            scheduleApply();
+          } else {
+            location.reload();
+          }
+        },
+      },
+    );
+  }
   applyPlaylistDeck(activeSettings, updateSettings);
   applySubscriptionFoldersPage(activeSettings, updateSettings);
   applySubscriptionFolderFeedPage(activeSettings, updateSettings);
   syncSettingsModalState(activeSettings, updateSettings);
   applySidebarCustomizations();
   applySubscriptionSidebarTree(activeSettings, updateSettings);
-  applySubscriptionHoverMenu(activeSettings, updateSettings);
   applyHeaderCustomizations(activeSettings.hideCreateButton);
   applyAccountMyPageMenu();
   applyCustomNotifications(activeSettings, updateSettings);
-  applyDummyThumbnails(activeSettings.dummyThumbnails);
-  applyThumbnailEnhancements(activeSettings, scheduleApply);
+  if (!subFoldersOpen) {
+    applyDummyThumbnails(activeSettings.dummyThumbnails);
+    if (subFolderFeedOpen) {
+      const feedPage = document.getElementById('ytc-sub-folder-feed-page');
+      if (feedPage) {
+        applyThumbnailEnhancements(activeSettings, scheduleApply, feedPage);
+      }
+    } else {
+      applyThumbnailEnhancements(activeSettings, scheduleApply);
+    }
+  }
   collectVideoTagsOnWatchPage(activeSettings, updateSettings);
+  applyPlayerFeatures(activeSettings, updateSettings);
+  lastApplyAt = performance.now();
 }
 
 /**
- * requestAnimationFrame で連続発火を間引きながら再適用する
+ * requestAnimationFrame と最小間隔スロットリングで連続発火を間引きながら再適用する
  */
 function scheduleApply(): void {
-  if (rafScheduled) return;
+  if (rafScheduled || applyTimer !== null) return;
+  const elapsed = performance.now() - lastApplyAt;
+  const remaining = APPLY_MIN_INTERVAL_MS - elapsed;
+  if (remaining > 0) {
+    applyTimer = window.setTimeout(() => {
+      applyTimer = null;
+      scheduleApply();
+    }, remaining);
+    return;
+  }
   rafScheduled = true;
   requestAnimationFrame(() => {
     rafScheduled = false;
@@ -114,17 +150,43 @@ function scheduleApply(): void {
 }
 
 /**
+ * 追加・削除されたノードが拡張機能自身のDOM要素かどうかを判定する
+ */
+function isOwnNode(node: Node): boolean {
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+  const el = node as HTMLElement;
+  return el.matches(OWN_MUTATION_SELECTOR) || Boolean(el.closest?.(OWN_MUTATION_SELECTOR));
+}
+
+/**
  * 拡張機能が追加・変更したDOM要素かどうかを判定し無限ループを防ぐ
  */
 function isOwnMutation(mutation: MutationRecord): boolean {
   const target = mutation.target as HTMLElement | null;
   if (!target) return false;
-  if (
-    target.closest?.(
-      '.ytc-chip-tools, .ytc-supplement-short, [data-ytc-moved-short="true"], .ytc-playlist-toolbar-host, #ytc-custom-page, #ytc-sub-folders-page, #ytc-sub-folder-feed-page, #ytc-sub-hover-menu, #ytc-sidebar-subs-section, #ytc-sidebar-sub-folders, .ytc-sst-accordion-toggle, #ytc-custom-notifications-section, .ytc-notif-custom-badge, .ytc-sidebar-playlists-entry, .ytc-mini-sidebar-playlists-entry, .ytc-sidebar-settings-entry, .ytc-mini-sidebar-settings-entry, .ytc-pl-menu-popup, .ytc-account-mypage-btn, .ytc-account-subs-btn, .ytc-account-other-btn, #ytc-account-mypage-popup, #ytc-settings-modal-backdrop, #ytc-feed-filter-popover, #ytc-sub-weekly-view, .ytc-quick-pl-btn, .ytc-folder-badge, ytd-video-preview, ytd-video-preview-loader, #video-preview',
-    )
-  ) {
+  if (target.closest?.(OWN_MUTATION_SELECTOR)) {
     return true;
+  }
+  if (
+    mutation.type === 'childList' &&
+    mutation.addedNodes.length + mutation.removedNodes.length > 0
+  ) {
+    let allOwn = true;
+    for (let i = 0; i < mutation.addedNodes.length; i++) {
+      if (!isOwnNode(mutation.addedNodes[i])) {
+        allOwn = false;
+        break;
+      }
+    }
+    if (allOwn) {
+      for (let i = 0; i < mutation.removedNodes.length; i++) {
+        if (!isOwnNode(mutation.removedNodes[i])) {
+          allOwn = false;
+          break;
+        }
+      }
+    }
+    if (allOwn) return true;
   }
   return false;
 }
@@ -137,32 +199,55 @@ async function bootstrap(): Promise<void> {
   applyAll();
 
   subscribeSettings((next) => {
+    if (pendingSelfSaves > 0) {
+      pendingSelfSaves--;
+      if (JSON.stringify(next) === JSON.stringify(activeSettings)) {
+        return;
+      }
+    }
     activeSettings = next;
     applyAll();
+  });
+
+  window.addEventListener('ytc-sub-view-changed', () => {
+    if (
+      document.documentElement.dataset.ytcSubFoldersOpen !== 'true' &&
+      document.documentElement.dataset.ytcSubFolderFeedOpen !== 'true'
+    ) {
+      scheduleApply();
+    }
   });
 
   window.addEventListener('yt-navigate-start', () => {
     closePlaylistDeck();
     closeSubscriptionFoldersPage();
     closeSubscriptionFolderFeedPage();
-    closeSubscriptionHoverMenu();
     closeAccountMyPageMenu();
     closeSettingsModal();
     closeFeedFilterPopover();
+    onPlayerNavigateStart();
   });
 
   window.addEventListener('yt-navigate-finish', () => {
     closePlaylistDeck();
     closeSubscriptionFoldersPage();
     closeSubscriptionFolderFeedPage();
-    closeSubscriptionHoverMenu();
     closeAccountMyPageMenu();
     closeFeedFilterPopover();
     resetLayoutNavigationState();
+    onPlayerNavigateFinish();
     scheduleApply();
   });
 
-  window.addEventListener('resize', scheduleApply);
+  window.addEventListener('resize', () => {
+    if (resizeTimer !== null) {
+      window.clearTimeout(resizeTimer);
+    }
+    resizeTimer = window.setTimeout(() => {
+      resizeTimer = null;
+      scheduleApply();
+    }, RESIZE_DEBOUNCE_MS);
+  });
 
   const observer = new MutationObserver((mutations) => {
     const hasRelevantChange = mutations.some((m) => !isOwnMutation(m));

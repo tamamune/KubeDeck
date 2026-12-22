@@ -5,19 +5,29 @@ import {
 } from './syncTypes';
 import {
   CollectedTagEntry,
+  CollectedTagVideo,
   CustomNotificationSettings,
   DEFAULT_CUSTOM_NOTIFICATIONS,
   DEFAULT_FEED_FILTER,
+  DEFAULT_PLAYER_SETTINGS,
   DEFAULT_SETTINGS,
   DEFAULT_SUBSCRIPTION_FOLDERS,
   DEFAULT_TAG_COLLECTION,
   ExtensionSettings,
   FeedFilterSettings,
+  FloatCommentEndBehavior,
+  FloatCommentPosition,
   HomeSortMode,
   LiveFilterMode,
+  MiniPlayerCorner,
+  PlayerSettings,
+  SponsorBlockAction,
+  SponsorBlockCategory,
   SubscriptionFilterMode,
   SubscriptionFolder,
   SubscriptionFolderSettings,
+  TAG_COLLECTION_MAX_LIMITS,
+  TagCollectionMaxLimit,
   TagCollectionSettings,
 } from './types';
 
@@ -140,19 +150,94 @@ export function mergeSubscriptionFolders(raw: unknown): SubscriptionFolderSettin
   };
 }
 
-const MAX_COLLECTED_TAGS = 500;
+const VALID_TAG_MAX_LIMITS: ReadonlySet<number> = new Set(TAG_COLLECTION_MAX_LIMITS);
+const MAX_VIDEOS_PER_TAG = 50;
 
 /**
- * タグエントリ配列を正規化（重複排除・上限カット）する
+ * タグ名を正規化する（前後の空白と先頭の # を除去）
  */
-function normalizeTagEntries(raw: unknown): CollectedTagEntry[] {
-  if (!Array.isArray(raw)) return [];
-  const byKey = new Map<string, CollectedTagEntry>();
+export function normalizeTagName(raw: string): string {
+  return raw.trim().replace(/^#+/, '').trim();
+}
+
+/**
+ * タグ保存上限を正規化する（1,000〜5,000件以外はデフォルト1,000件）
+ */
+export function normalizeTagMaxLimit(raw: unknown): TagCollectionMaxLimit {
+  if (typeof raw === 'number' && VALID_TAG_MAX_LIMITS.has(raw)) {
+    return raw as TagCollectionMaxLimit;
+  }
+  return DEFAULT_TAG_COLLECTION.maxEntries;
+}
+
+/**
+ * タグ配列が上限を超えている場合、ピン留め優先→最終取得が新しい順で保持し、古いものから削除する
+ */
+export function trimTagEntries(
+  entries: CollectedTagEntry[],
+  maxEntries: number,
+): CollectedTagEntry[] {
+  if (entries.length <= maxEntries) return entries;
+  const sorted = [...entries].sort((a, b) => {
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+    return b.lastSeenAt - a.lastSeenAt;
+  });
+  return sorted.slice(0, maxEntries);
+}
+
+/**
+ * どのタグからも参照されていない動画メタ情報を削除する
+ */
+export function pruneUnusedTagVideos(
+  tags: CollectedTagEntry[],
+  videos: Record<string, CollectedTagVideo>,
+): Record<string, CollectedTagVideo> {
+  const referenced = new Set<string>();
+  for (const entry of tags) {
+    for (const vid of entry.videoIds) {
+      if (vid) referenced.add(vid);
+    }
+  }
+  const next: Record<string, CollectedTagVideo> = {};
+  for (const [vid, info] of Object.entries(videos)) {
+    if (referenced.has(vid)) {
+      next[vid] = info;
+    }
+  }
+  return next;
+}
+
+/**
+ * 動画ID配列を重複排除しつつ最大件数に丸める
+ */
+function mergeVideoIds(existing: string[], incoming: string[]): string[] {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const raw of [...incoming, ...existing]) {
+    if (typeof raw !== 'string') continue;
+    const vid = raw.trim();
+    if (!vid || seen.has(vid)) continue;
+    seen.add(vid);
+    merged.push(vid);
+    if (merged.length >= MAX_VIDEOS_PER_TAG) break;
+  }
+  return merged;
+}
+
+/**
+ * タグエントリ配列（新形式・旧形式混在可）を正規化・統合マップへマージする
+ */
+function appendNormalizedTagEntries(
+  byKey: Map<string, CollectedTagEntry>,
+  raw: unknown,
+): void {
+  if (!Array.isArray(raw)) return;
 
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
-    const tag = typeof obj.tag === 'string' ? obj.tag.trim() : '';
+    const rawTag = typeof obj.tag === 'string' ? obj.tag : '';
+    const tag = normalizeTagName(rawTag);
     if (!tag) continue;
     const key = tag.toLowerCase();
     const count =
@@ -164,47 +249,81 @@ function normalizeTagEntries(raw: unknown): CollectedTagEntry[] {
         ? obj.lastSeenAt
         : Date.now();
     const pinned = obj.pinned === true;
+    const videoIds = Array.isArray(obj.videoIds)
+      ? mergeVideoIds([], obj.videoIds.filter((v): v is string => typeof v === 'string'))
+      : [];
 
     const existing = byKey.get(key);
     if (existing) {
       existing.count += count;
       existing.lastSeenAt = Math.max(existing.lastSeenAt, lastSeenAt);
+      existing.videoIds = mergeVideoIds(existing.videoIds, videoIds);
       if (pinned) existing.pinned = true;
     } else {
-      byKey.set(key, pinned ? { tag, count, lastSeenAt, pinned: true } : { tag, count, lastSeenAt });
+      const entry: CollectedTagEntry = {
+        tag,
+        count,
+        lastSeenAt,
+        videoIds,
+      };
+      if (pinned) entry.pinned = true;
+      byKey.set(key, entry);
     }
   }
-
-  const list = Array.from(byKey.values());
-  if (list.length <= MAX_COLLECTED_TAGS) return list;
-
-  // 上限超過時はピン留め優先→最終取得が新しい順で保持する
-  list.sort((a, b) => {
-    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
-    return b.lastSeenAt - a.lastSeenAt;
-  });
-  return list.slice(0, MAX_COLLECTED_TAGS);
 }
 
 /**
- * 動画タグ・ハッシュタグ収集管理設定を正規化する
+ * 使用動画辞書を正規化する
+ */
+function normalizeTagVideos(raw: unknown): Record<string, CollectedTagVideo> {
+  if (!raw || typeof raw !== 'object') return {};
+  const result: Record<string, CollectedTagVideo> = {};
+  for (const [rawId, val] of Object.entries(raw as Record<string, unknown>)) {
+    const vid = rawId.trim();
+    if (!vid || !val || typeof val !== 'object') continue;
+    const obj = val as Record<string, unknown>;
+    const title = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : vid;
+    const lastSeenAt =
+      typeof obj.lastSeenAt === 'number' && Number.isFinite(obj.lastSeenAt)
+        ? obj.lastSeenAt
+        : 0;
+    result[vid] = { title, lastSeenAt };
+  }
+  return result;
+}
+
+/**
+ * 動画タグ収集管理設定を正規化する（旧形式の hashtags / videoTags も自動統合する）
  */
 export function mergeTagCollection(raw: unknown): TagCollectionSettings {
   if (!raw || typeof raw !== 'object') {
     return {
       autoCollect: DEFAULT_TAG_COLLECTION.autoCollect,
-      hashtags: [],
-      videoTags: [],
+      maxEntries: DEFAULT_TAG_COLLECTION.maxEntries,
+      tags: [],
+      videos: {},
     };
   }
   const obj = raw as Record<string, unknown>;
+  const maxEntries = normalizeTagMaxLimit(obj.maxEntries);
+
+  const byKey = new Map<string, CollectedTagEntry>();
+  // 新形式の統合リストと、旧形式の hashtags / videoTags をすべて統合する
+  appendNormalizedTagEntries(byKey, obj.tags);
+  appendNormalizedTagEntries(byKey, obj.hashtags);
+  appendNormalizedTagEntries(byKey, obj.videoTags);
+
+  const trimmedTags = trimTagEntries(Array.from(byKey.values()), maxEntries);
+  const videos = pruneUnusedTagVideos(trimmedTags, normalizeTagVideos(obj.videos));
+
   return {
     autoCollect:
       typeof obj.autoCollect === 'boolean'
         ? obj.autoCollect
         : DEFAULT_TAG_COLLECTION.autoCollect,
-    hashtags: normalizeTagEntries(obj.hashtags),
-    videoTags: normalizeTagEntries(obj.videoTags),
+    maxEntries,
+    tags: trimmedTags,
+    videos,
   };
 }
 
@@ -257,6 +376,135 @@ export function mergeCustomNotifications(raw: unknown): CustomNotificationSettin
       seenVideoIds.length > MAX_SEEN_VIDEO_IDS
         ? seenVideoIds.slice(seenVideoIds.length - MAX_SEEN_VIDEO_IDS)
         : seenVideoIds,
+  };
+}
+
+const VALID_FLOAT_POSITIONS: ReadonlySet<FloatCommentPosition> = new Set([
+  'left',
+  'right',
+  'manual',
+]);
+const VALID_FLOAT_END_BEHAVIORS: ReadonlySet<FloatCommentEndBehavior> = new Set(['loop', 'hide']);
+const VALID_SB_ACTIONS: ReadonlySet<SponsorBlockAction> = new Set([
+  'skip',
+  'manual',
+  'mute',
+  'ignore',
+]);
+const VALID_MINI_CORNERS: ReadonlySet<MiniPlayerCorner> = new Set([
+  'bottom-right',
+  'bottom-left',
+  'top-right',
+  'top-left',
+]);
+const SB_CATEGORY_KEYS: readonly SponsorBlockCategory[] = [
+  'sponsor',
+  'selfpromo',
+  'interaction',
+  'intro',
+  'outro',
+  'preview',
+  'music_offtopic',
+  'filler',
+];
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+function normalizeTimeHHMM(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (!/^\d{2}:\d{2}$/.test(trimmed)) return fallback;
+  const [h, m] = trimmed.split(':').map(Number);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return fallback;
+  return trimmed;
+}
+
+/**
+ * プレイヤー拡張機能の設定を正規化する
+ */
+export function mergePlayerSettings(raw: unknown): PlayerSettings {
+  const def = DEFAULT_PLAYER_SETTINGS;
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const fc = obj.floatComments && typeof obj.floatComments === 'object' ? (obj.floatComments as Record<string, unknown>) : {};
+  const sa = obj.subtitleAuto && typeof obj.subtitleAuto === 'object' ? (obj.subtitleAuto as Record<string, unknown>) : {};
+  const ce = obj.customEndscreen && typeof obj.customEndscreen === 'object' ? (obj.customEndscreen as Record<string, unknown>) : {};
+  const sb = obj.sponsorBlock && typeof obj.sponsorBlock === 'object' ? (obj.sponsorBlock as Record<string, unknown>) : {};
+  const sbCatsRaw = sb.categories && typeof sb.categories === 'object' ? (sb.categories as Record<string, unknown>) : {};
+  const mp = obj.miniPlayer && typeof obj.miniPlayer === 'object' ? (obj.miniPlayer as Record<string, unknown>) : {};
+  const br = obj.bedtimeReminder && typeof obj.bedtimeReminder === 'object' ? (obj.bedtimeReminder as Record<string, unknown>) : {};
+  const bk = obj.breakReminder && typeof obj.breakReminder === 'object' ? (obj.breakReminder as Record<string, unknown>) : {};
+
+  const categories = { ...def.sponsorBlock.categories };
+  for (const key of SB_CATEGORY_KEYS) {
+    const val = sbCatsRaw[key];
+    if (typeof val === 'string' && VALID_SB_ACTIONS.has(val as SponsorBlockAction)) {
+      categories[key] = val as SponsorBlockAction;
+    }
+  }
+
+  return {
+    timestampsEnabled:
+      typeof obj.timestampsEnabled === 'boolean' ? obj.timestampsEnabled : def.timestampsEnabled,
+    floatComments: {
+      enabled: typeof fc.enabled === 'boolean' ? fc.enabled : def.floatComments.enabled,
+      position:
+        typeof fc.position === 'string' && VALID_FLOAT_POSITIONS.has(fc.position as FloatCommentPosition)
+          ? (fc.position as FloatCommentPosition)
+          : def.floatComments.position,
+      manualX: clampNumber(fc.manualX, 0, 90, def.floatComments.manualX),
+      manualY: clampNumber(fc.manualY, 0, 80, def.floatComments.manualY),
+      endBehavior:
+        typeof fc.endBehavior === 'string' &&
+        VALID_FLOAT_END_BEHAVIORS.has(fc.endBehavior as FloatCommentEndBehavior)
+          ? (fc.endBehavior as FloatCommentEndBehavior)
+          : def.floatComments.endBehavior,
+      fontSize: Math.round(clampNumber(fc.fontSize, 10, 24, def.floatComments.fontSize)),
+      scrollSpeed: clampNumber(fc.scrollSpeed, 0, 3, def.floatComments.scrollSpeed),
+    },
+    subtitleAuto: {
+      enabled: typeof sa.enabled === 'boolean' ? sa.enabled : def.subtitleAuto.enabled,
+    },
+    customEndscreen: {
+      enabled: typeof ce.enabled === 'boolean' ? ce.enabled : def.customEndscreen.enabled,
+      showBeforeEndSeconds: Math.round(
+        clampNumber(ce.showBeforeEndSeconds, 5, 60, def.customEndscreen.showBeforeEndSeconds),
+      ),
+      folderPlaylistId:
+        typeof ce.folderPlaylistId === 'string' ? ce.folderPlaylistId : def.customEndscreen.folderPlaylistId,
+      folderPlaylistTitle:
+        typeof ce.folderPlaylistTitle === 'string'
+          ? ce.folderPlaylistTitle
+          : def.customEndscreen.folderPlaylistTitle,
+    },
+    sponsorBlock: {
+      enabled: typeof sb.enabled === 'boolean' ? sb.enabled : def.sponsorBlock.enabled,
+      showNotice: typeof sb.showNotice === 'boolean' ? sb.showNotice : def.sponsorBlock.showNotice,
+      showBarOverlay:
+        typeof sb.showBarOverlay === 'boolean' ? sb.showBarOverlay : def.sponsorBlock.showBarOverlay,
+      categories,
+    },
+    miniPlayer: {
+      enabled: typeof mp.enabled === 'boolean' ? mp.enabled : def.miniPlayer.enabled,
+      corner:
+        typeof mp.corner === 'string' && VALID_MINI_CORNERS.has(mp.corner as MiniPlayerCorner)
+          ? (mp.corner as MiniPlayerCorner)
+          : def.miniPlayer.corner,
+      width: Math.round(clampNumber(mp.width, 280, 560, def.miniPlayer.width)),
+    },
+    bedtimeReminder: {
+      enabled: typeof br.enabled === 'boolean' ? br.enabled : def.bedtimeReminder.enabled,
+      startTime: normalizeTimeHHMM(br.startTime, def.bedtimeReminder.startTime),
+      endTime: normalizeTimeHHMM(br.endTime, def.bedtimeReminder.endTime),
+    },
+    breakReminder: {
+      enabled: typeof bk.enabled === 'boolean' ? bk.enabled : def.breakReminder.enabled,
+      intervalMinutes: Math.round(
+        clampNumber(bk.intervalMinutes, 5, 240, def.breakReminder.intervalMinutes),
+      ),
+    },
   };
 }
 
@@ -332,6 +580,7 @@ const VALID_SYNC_STATUSES: ReadonlySet<DriveSyncStatus> = new Set([
   'idle',
   'syncing',
   'synced',
+  'conflict',
   'error',
   'unconfigured',
 ]);
@@ -438,6 +687,7 @@ export function mergeSettings(raw: unknown): ExtensionSettings {
     typeof obj.hideCreateButton === 'boolean'
       ? obj.hideCreateButton
       : DEFAULT_SETTINGS.hideCreateButton;
+  const player = mergePlayerSettings(obj.player);
 
   return {
     gridColumns,
@@ -455,6 +705,7 @@ export function mergeSettings(raw: unknown): ExtensionSettings {
     tagCollection,
     customNotifications,
     hideCreateButton,
+    player,
   };
 }
 

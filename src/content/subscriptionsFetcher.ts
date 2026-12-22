@@ -995,3 +995,244 @@ export async function fetchChannelRecentVideos(
     return [];
   }
 }
+
+/** チャンネル詳細プレビューのタブ種別 */
+export type ChannelPreviewTab = 'videos' | 'shorts' | 'streams';
+
+/** チャンネル詳細プレビューの新着アイテム */
+export interface ChannelPreviewItem {
+  videoId: string;
+  title: string;
+  watchUrl: string;
+  thumbnailUrl: string;
+  publishedText: string;
+  durationText: string;
+  isShort: boolean;
+}
+
+/** チャンネル詳細プレビューの取得結果 */
+export interface ChannelTabPreviewResult {
+  channelName: string;
+  description: string;
+  items: ChannelPreviewItem[];
+}
+
+const CHANNEL_PREVIEW_CACHE_TTL_MS = 5 * 60 * 1000;
+const CHANNEL_PREVIEW_MAX_ITEMS = 5;
+
+const channelTabPreviewCache = new Map<
+  string,
+  { fetchedAt: number; data: ChannelTabPreviewResult }
+>();
+
+/**
+ * データツリーからショート動画（shortsLockupViewModel / reelItemRenderer）を収集する
+ */
+function collectShortsFromData(
+  node: unknown,
+  seen: Set<string>,
+  out: ChannelPreviewItem[],
+): void {
+  if (!node || typeof node !== 'object' || out.length >= CHANNEL_PREVIEW_MAX_ITEMS) return;
+
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      if (out.length >= CHANNEL_PREVIEW_MAX_ITEMS) break;
+      collectShortsFromData(item, seen, out);
+    }
+    return;
+  }
+
+  const obj = node as Record<string, unknown>;
+
+  // 1. 新型: shortsLockupViewModel
+  const slvm = asRecord(obj.shortsLockupViewModel);
+  if (slvm) {
+    const onTap = asRecord(slvm.onTap);
+    const innertubeCmd = asRecord(onTap?.innertubeCommand);
+    const reelEndpoint = asRecord(innertubeCmd?.reelWatchEndpoint);
+    let videoId = typeof reelEndpoint?.videoId === 'string' ? reelEndpoint.videoId : '';
+    if (!videoId && typeof slvm.entityId === 'string') {
+      const m = slvm.entityId.match(/shorts-shelf-item-([\w-]{11})/);
+      if (m) videoId = m[1];
+    }
+
+    if (videoId && !seen.has(videoId)) {
+      seen.add(videoId);
+      const overlayMeta = asRecord(slvm.overlayMetadata);
+      const primaryText = asRecord(overlayMeta?.primaryText);
+      const secondaryText = asRecord(overlayMeta?.secondaryText);
+      const title =
+        (typeof primaryText?.content === 'string' ? primaryText.content.trim() : '') ||
+        (typeof slvm.accessibilityText === 'string' ? slvm.accessibilityText.trim() : '') ||
+        'ショート動画';
+      const publishedText =
+        typeof secondaryText?.content === 'string' ? secondaryText.content.trim() : '';
+
+      const thumbSources =
+        (asRecord(slvm.thumbnail)?.sources as unknown[] | undefined) ??
+        (asRecord(
+          asRecord(asRecord(slvm.thumbnailViewModel)?.thumbnailViewModel)?.image,
+        )?.sources as unknown[] | undefined);
+      const firstSrc = thumbSources && thumbSources.length > 0 ? asRecord(thumbSources[0]) : null;
+      const thumbnailUrl =
+        (typeof firstSrc?.url === 'string' && firstSrc.url) ||
+        `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+
+      out.push({
+        videoId,
+        title,
+        watchUrl: `/shorts/${videoId}`,
+        thumbnailUrl,
+        publishedText,
+        durationText: 'SHORTS',
+        isShort: true,
+      });
+      return;
+    }
+  }
+
+  // 2. 従来型: reelItemRenderer
+  const rir = asRecord(obj.reelItemRenderer);
+  if (rir) {
+    const videoId = typeof rir.videoId === 'string' ? rir.videoId : '';
+    if (videoId && !seen.has(videoId)) {
+      seen.add(videoId);
+      const thumbs = asRecord(rir.thumbnail)?.thumbnails as unknown[] | undefined;
+      const firstThumb = thumbs && thumbs.length > 0 ? asRecord(thumbs[0]) : null;
+      const thumbnailUrl =
+        (typeof firstThumb?.url === 'string' && firstThumb.url) ||
+        `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+
+      out.push({
+        videoId,
+        title: readText(rir.headline) || 'ショート動画',
+        watchUrl: `/shorts/${videoId}`,
+        thumbnailUrl,
+        publishedText: readText(rir.viewCountText),
+        durationText: 'SHORTS',
+        isShort: true,
+      });
+      return;
+    }
+  }
+
+  for (const value of Object.values(obj)) {
+    if (out.length >= CHANNEL_PREVIEW_MAX_ITEMS) break;
+    if (value && typeof value === 'object') {
+      collectShortsFromData(value, seen, out);
+    }
+  }
+}
+
+/**
+ * チャンネルの指定タブ（動画／ショート／ライブ配信）から説明欄と新着5件を取得する
+ */
+export async function fetchChannelTabPreview(
+  channelPath: string,
+  tab: ChannelPreviewTab,
+  fallbackChannelName?: string,
+): Promise<ChannelTabPreviewResult> {
+  const basePath = channelPath
+    .split('?')[0]
+    .replace(/\/$/, '')
+    .replace(/\/(videos|shorts|streams|featured|playlists|community|about)$/i, '');
+
+  const fallback: ChannelTabPreviewResult = {
+    channelName: fallbackChannelName ?? '',
+    description: '',
+    items: [],
+  };
+  if (!basePath) return fallback;
+
+  const cacheKey = `${basePath.toLowerCase()}::${tab}`;
+  const cached = channelTabPreviewCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < CHANNEL_PREVIEW_CACHE_TTL_MS) {
+    return cached.data;
+  }
+
+  const targetUrl = `${basePath}/${tab}`;
+  try {
+    const res = await fetch(targetUrl, { credentials: 'include' });
+    if (!res.ok) return fallback;
+    const html = await res.text();
+    const initialData = extractYtInitialData(html);
+    if (!initialData) return fallback;
+
+    const dataObj = asRecord(initialData);
+    const metadata = asRecord(asRecord(dataObj?.metadata)?.channelMetadataRenderer);
+    const header = asRecord(dataObj?.header);
+    const c4Header = asRecord(header?.c4TabbedHeaderRenderer);
+    const pageHeader = asRecord(asRecord(header?.pageHeaderRenderer)?.content);
+    const pageHeaderVm = asRecord(pageHeader?.pageHeaderViewModel);
+
+    const channelName =
+      (typeof metadata?.title === 'string' ? metadata.title.trim() : '') ||
+      readText(c4Header?.title) ||
+      readText(pageHeaderVm?.title) ||
+      fallbackChannelName ||
+      '';
+
+    const pageHeaderDesc = asRecord(
+      asRecord(pageHeaderVm?.description)?.descriptionPreviewViewModel,
+    )?.description;
+    const description =
+      (typeof metadata?.description === 'string' ? metadata.description.trim() : '') ||
+      (typeof asRecord(pageHeaderDesc)?.content === 'string'
+        ? (asRecord(pageHeaderDesc)!.content as string).trim()
+        : '');
+
+    const items: ChannelPreviewItem[] = [];
+    const seen = new Set<string>();
+
+    if (tab === 'shorts') {
+      collectShortsFromData(initialData, seen, items);
+      if (items.length < CHANNEL_PREVIEW_MAX_ITEMS) {
+        const videoFallback: SubscriptionVideoItem[] = [];
+        const vSeen = new Set<string>();
+        collectSubscriptionVideosFromData(initialData, vSeen, videoFallback, null);
+        for (const v of videoFallback) {
+          if (items.length >= CHANNEL_PREVIEW_MAX_ITEMS) break;
+          if (!v.isShort || seen.has(v.videoId)) continue;
+          seen.add(v.videoId);
+          items.push({
+            videoId: v.videoId,
+            title: v.title,
+            watchUrl: v.watchUrl,
+            thumbnailUrl: v.thumbnailUrl,
+            publishedText: v.publishedText,
+            durationText: v.durationText || 'SHORTS',
+            isShort: true,
+          });
+        }
+      }
+    } else {
+      const videos: SubscriptionVideoItem[] = [];
+      collectSubscriptionVideosFromData(initialData, seen, videos, null);
+      for (const v of videos.slice(0, CHANNEL_PREVIEW_MAX_ITEMS)) {
+        items.push({
+          videoId: v.videoId,
+          title: v.title,
+          watchUrl: v.watchUrl,
+          thumbnailUrl: v.thumbnailUrl,
+          publishedText: v.publishedText,
+          durationText: v.durationText,
+          isShort: v.isShort,
+        });
+      }
+    }
+
+    const result: ChannelTabPreviewResult = {
+      channelName,
+      description,
+      items,
+    };
+    channelTabPreviewCache.set(cacheKey, {
+      fetchedAt: Date.now(),
+      data: result,
+    });
+    return result;
+  } catch {
+    return fallback;
+  }
+}

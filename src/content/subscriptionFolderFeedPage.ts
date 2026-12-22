@@ -48,6 +48,58 @@ let fetchingMoreFeed = false;
 let loadingSupplemental = false;
 let lastError: string | null = null;
 let loadRequestId = 0;
+let lastRenderKey = '';
+let supplementalVersion = 0;
+let renderTimer: number | null = null;
+
+/**
+ * フォルダ動画フィードの再描画判定キーを軽量に生成する
+ */
+function buildRenderKey(settings: ExtensionSettings): string {
+  const viewKey =
+    currentView.kind === 'folder' ? `folder:${currentView.folderId}` : currentView.kind;
+  const folderSig = settings.subscriptionFolders.folders
+    .map((f) => `${f.id}:${f.parentId ?? ''}:${f.name}:${f.channelKeys.length}`)
+    .join('|');
+  return [
+    viewKey,
+    loadingFeed ? 1 : 0,
+    fetchingMoreFeed ? 1 : 0,
+    loadingSupplemental ? 1 : 0,
+    lastError ?? '',
+    channelsCache.length,
+    feedVideosCache.length,
+    supplementalVersion,
+    settings.dummyThumbnails ? 1 : 0,
+    settings.quickAddPlaylistEnabled ? 1 : 0,
+    settings.quickAddPlaylistId,
+    settings.showSubscriptionStatusLine ? 1 : 0,
+    folderSig,
+  ].join('::');
+}
+
+/**
+ * 保留中の遅延再描画タイマーを解除する
+ */
+function clearScheduledRender(): void {
+  if (renderTimer !== null) {
+    window.clearTimeout(renderTimer);
+    renderTimer = null;
+  }
+}
+
+/**
+ * 連続更新をまとめて遅延再描画する
+ */
+function scheduleRender(delayMs = 150): void {
+  if (renderTimer !== null || !pageOpen) return;
+  renderTimer = window.setTimeout(() => {
+    renderTimer = null;
+    if (pageOpen) {
+      renderPage();
+    }
+  }, delayMs);
+}
 
 /**
  * チャンネル href を比較用の正規化キーに変換する
@@ -330,6 +382,7 @@ function renderPage(): void {
   if (!pageOpen || !latestSettings) return;
   const page = ensurePageContainer();
   if (!page) return;
+  clearScheduledRender();
 
   const sf = latestSettings.subscriptionFolders;
   if (
@@ -338,6 +391,8 @@ function renderPage(): void {
   ) {
     currentView = { kind: 'all' };
   }
+
+  lastRenderKey = buildRenderKey(latestSettings);
 
   const { targetKeySet, targetNameSet, channelByKey, channelByName } = resolveTargetChannels(
     currentView,
@@ -474,6 +529,7 @@ function renderPage(): void {
   // ホーム風動画グリッド
   const grid = document.createElement('div');
   grid.className = 'ytc-sff-grid';
+  const gridFrag = document.createDocumentFragment();
 
   for (const video of videos) {
     const card = document.createElement('article');
@@ -559,12 +615,15 @@ function renderPage(): void {
     metaText.append(videoTitle, channelLink, subLine);
     metaRow.append(avatarLink, metaText);
     card.append(thumbLink, metaRow);
-    grid.appendChild(card);
+    gridFrag.appendChild(card);
   }
 
+  grid.appendChild(gridFrag);
   page.appendChild(grid);
-  applyDummyThumbnails(latestSettings.dummyThumbnails);
-  applyThumbnailEnhancements(latestSettings);
+  if (latestSettings.dummyThumbnails) {
+    applyDummyThumbnails(true);
+  }
+  applyThumbnailEnhancements(latestSettings, undefined, page);
 }
 
 /**
@@ -632,7 +691,8 @@ async function runSupplementalChannelFetch(requestId: number): Promise<void> {
         if (requestId !== loadRequestId || !pageOpen) return;
         supplementalVideosByKey.set(item.key, videos);
         if (videos.length > 0) {
-          renderPage();
+          supplementalVersion++;
+          scheduleRender(150);
         }
       }
     };
@@ -642,6 +702,7 @@ async function runSupplementalChannelFetch(requestId: number): Promise<void> {
   } finally {
     if (requestId === loadRequestId) {
       loadingSupplemental = false;
+      clearScheduledRender();
       if (pageOpen) {
         renderPage();
       }
@@ -659,6 +720,7 @@ async function loadFeedAndSupplement(force = false): Promise<void> {
   lastError = null;
   if (force) {
     supplementalVideosByKey.clear();
+    supplementalVersion++;
   }
   renderPage();
 
@@ -673,9 +735,14 @@ async function loadFeedAndSupplement(force = false): Promise<void> {
 
     await fetchSubscriptionFeedVideos(force, (partialVideos, done) => {
       if (requestId !== loadRequestId || !pageOpen) return;
+      const wasEmpty = feedVideosCache.length === 0;
       feedVideosCache = partialVideos;
       fetchingMoreFeed = !done;
-      renderPage();
+      if (wasEmpty || done) {
+        renderPage();
+      } else {
+        scheduleRender(180);
+      }
     });
 
     if (requestId !== loadRequestId || !pageOpen) return;
@@ -725,6 +792,7 @@ export function openSubscriptionFolderFeedPage(view: FolderFeedView): void {
     page.style.display = 'block';
   }
   window.scrollTo({ top: 0 });
+  lastRenderKey = '';
   renderPage();
   void loadFeedAndSupplement(false);
 }
@@ -735,8 +803,10 @@ export function openSubscriptionFolderFeedPage(view: FolderFeedView): void {
 export function closeSubscriptionFolderFeedPage(): void {
   if (!pageOpen && !document.documentElement.dataset.ytcSubFolderFeedOpen) return;
   dispatchTerminatePreview();
+  clearScheduledRender();
   pageOpen = false;
   loadRequestId++;
+  lastRenderKey = '';
   loadingFeed = false;
   fetchingMoreFeed = false;
   loadingSupplemental = false;
@@ -767,9 +837,6 @@ export function applySubscriptionFolderFeedPage(
 
   if (!openEventsBound) {
     openEventsBound = true;
-    window.addEventListener('ytc-subscriptions-button-click', () => {
-      openSubscriptionFolderFeedPage({ kind: 'all' });
-    });
     window.addEventListener('ytc-open-folder-feed', (e) => {
       const detail = (e as CustomEvent<FolderFeedView>).detail;
       if (detail) {
@@ -781,6 +848,9 @@ export function applySubscriptionFolderFeedPage(
   }
 
   if (pageOpen) {
-    renderPage();
+    const nextKey = buildRenderKey(settings);
+    if (nextKey !== lastRenderKey) {
+      renderPage();
+    }
   }
 }

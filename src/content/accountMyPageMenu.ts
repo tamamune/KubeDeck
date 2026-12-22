@@ -423,43 +423,106 @@ function openSubscriptionsPopup(triggerBtn: HTMLElement, accountMenu: HTMLElemen
 }
 
 /**
+ * YouTube サイドバー項目から SVG アイコンを抽出する（未取得時は汎用アイコンを返す）
+ */
+function extractGuideEntryIconSvg(anchor: HTMLAnchorElement): string {
+  const entry = anchor.closest('ytd-guide-entry-renderer') ?? anchor;
+  const svg = entry.querySelector<SVGElement>('yt-icon svg, svg');
+  if (!svg) return LINK_ITEM_ICON_SVG;
+
+  const clone = svg.cloneNode(true) as SVGElement;
+  clone.removeAttribute('style');
+  clone.setAttribute('width', '20');
+  clone.setAttribute('height', '20');
+  clone.setAttribute('aria-hidden', 'true');
+  return clone.outerHTML;
+}
+
+/**
+ * 指定コンテナ内の「その他」子項目リンクを重複・見出し・トグルを除いて収集する
+ */
+function collectOtherItemsFromContainer(
+  container: ParentNode,
+  items: MyPageMenuItem[],
+  seenHrefs: Set<string>,
+): void {
+  container.querySelectorAll<HTMLAnchorElement>('a[href]').forEach((a) => {
+    // ミニガイド自身・折りたたみ見出し自身・展開/折りたたみトグル・独自登録チャンネル欄は除外
+    if (
+      a.closest('ytd-mini-guide-entry-renderer') ||
+      a.closest('#header-entry') ||
+      a.closest('#expander-item, #collapser-item') ||
+      a.closest('#ytc-sidebar-subs-section')
+    ) {
+      return;
+    }
+
+    const href = a.getAttribute('href')?.trim() || '';
+    if (!href || href === '#' || href.toLowerCase().startsWith('javascript:') || seenHrefs.has(href)) {
+      return;
+    }
+
+    const label = (
+      a.querySelector('.title')?.textContent ??
+      a.getAttribute('title') ??
+      a.textContent ??
+      ''
+    ).trim();
+    if (!label || /^(?:その他|More|もっと見る|Show more|一部を表示|Show fewer|一部のみ表示)$/i.test(label)) {
+      return;
+    }
+
+    seenHrefs.add(href);
+    const isExternal = /^https?:\/\//i.test(href) && !/^https?:\/\/www\.youtube\.com\//i.test(href);
+    items.push({
+      label,
+      href,
+      iconSvg: extractGuideEntryIconSvg(a),
+      external: isExternal,
+    });
+  });
+}
+
+/**
  * サイドバーの「その他」セクションから項目一覧を収集する（未取得時はフォールバック）
  */
 function resolveOtherItems(): MyPageMenuItem[] {
   const items: MyPageMenuItem[] = [];
   const seenHrefs = new Set<string>();
 
+  // 1. 展開サイドバーで非表示化済みの「その他」セクションから子項目を収集（ミニガイドは対象外）
   document
-    .querySelectorAll<HTMLAnchorElement>('[data-ytc-hidden-other="true"] a[href]')
-    .forEach((a) => {
-      const href = a.getAttribute('href')?.trim() || '';
-      if (!href || seenHrefs.has(href)) return;
-      const label = (
-        a.querySelector('.title')?.textContent ??
-        a.getAttribute('title') ??
-        a.textContent ??
-        ''
-      ).trim();
-      if (!label) return;
-      seenHrefs.add(href);
-      const isExternal = /^https?:\/\//i.test(href) && !/^https?:\/\/www\.youtube\.com\//i.test(href);
-      items.push({
-        label,
-        href,
-        iconSvg: LINK_ITEM_ICON_SVG,
-        external: isExternal,
-      });
+    .querySelectorAll<HTMLElement>('ytd-guide-renderer [data-ytc-hidden-other="true"]')
+    .forEach((container) => {
+      collectOtherItemsFromContainer(container, items, seenHrefs);
     });
+
+  // 2. 未取得時は見出し名から展開サイドバーの該当セクションを検索して収集
+  if (items.length === 0) {
+    document
+      .querySelectorAll<HTMLElement>('ytd-guide-renderer #sections > ytd-guide-section-renderer')
+      .forEach((section) => {
+        const title = (section.querySelector('#guide-section-title')?.textContent ?? '').trim();
+        if (/^(?:その他|More|探索|Explore|YouTube の他のサービス|More from YouTube)$/i.test(title)) {
+          collectOtherItemsFromContainer(section, items, seenHrefs);
+        }
+      });
+  }
 
   if (items.length > 0) return items;
 
+  // 3. 展開サイドバーが未描画などの場合のフォールバック項目一覧
   return [
     { label: '急上昇', href: '/feed/trending', iconSvg: LINK_ITEM_ICON_SVG },
     { label: '音楽', href: '/channel/UC-9-kyTW8ZkZNDHQJ6FgpwQ', iconSvg: LINK_ITEM_ICON_SVG },
+    { label: '映画', href: '/feed/storefront', iconSvg: LINK_ITEM_ICON_SVG },
+    { label: 'ライブ', href: '/channel/UC4R8DWoMoI7CAwX8_LjQHig', iconSvg: LINK_ITEM_ICON_SVG },
     { label: 'ゲーム', href: '/gaming', iconSvg: LINK_ITEM_ICON_SVG },
     { label: 'ニュース', href: '/channel/UCYfdidRxbB8Qhf0Nx7ioOYw', iconSvg: LINK_ITEM_ICON_SVG },
     { label: 'スポーツ', href: '/channel/UCEgdi0XIXXZ-qJOFPf4JSKw', iconSvg: LINK_ITEM_ICON_SVG },
     { label: 'ポッドキャスト', href: '/podcasts', iconSvg: LINK_ITEM_ICON_SVG },
+    { label: 'YouTube Premium', href: '/premium', iconSvg: LINK_ITEM_ICON_SVG },
+    { label: 'YouTube Studio', href: 'https://studio.youtube.com/', iconSvg: LINK_ITEM_ICON_SVG, external: true },
     { label: 'YouTube Music', href: 'https://music.youtube.com/', iconSvg: LINK_ITEM_ICON_SVG, external: true },
     { label: 'YouTube Kids', href: 'https://www.youtubekids.com/', iconSvg: LINK_ITEM_ICON_SVG, external: true },
   ];

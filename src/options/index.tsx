@@ -5,6 +5,8 @@ import {
   DRIVE_SYNC_SCOPE,
   DriveSyncStatus,
   EXCLUDED_DATA_CATALOG,
+  formatTimestampDiff,
+  hasTimestampConflict,
   SYNCABLE_SETTINGS_CATALOG,
   SyncMessageRequest,
   SyncMessageResponse,
@@ -45,6 +47,8 @@ function getStatusLabel(status: DriveSyncStatus): string {
       return '同期済み';
     case 'syncing':
       return '同期中...';
+    case 'conflict':
+      return '要確認（日時差あり）';
     case 'error':
       return 'エラー';
     case 'unconfigured':
@@ -109,7 +113,7 @@ function formatSettingPreview(key: string, settings: ExtensionSettings): string 
     case 'showSubscriptionStatusLine':
       return settings.showSubscriptionStatusLine ? '表示' : '非表示';
     case 'tagCollection':
-      return `#${settings.tagCollection.hashtags.length} 件 / タグ ${settings.tagCollection.videoTags.length} 件`;
+      return `${settings.tagCollection.tags.length} / ${settings.tagCollection.maxEntries} 件`;
     case 'customNotifications': {
       const cn = settings.customNotifications;
       if (!cn.enabled) return 'オフ';
@@ -126,13 +130,27 @@ function OptionsApp(): React.JSX.Element {
   const [snapshot, setSnapshot] = useState<SyncStatusSnapshot | null>(null);
   const [clientIdDraft, setClientIdDraft] = useState('');
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ kind: 'success' | 'warning' | 'error'; text: string } | null>(null);
 
   const refreshStatus = useCallback(async () => {
     const res = await sendSyncMessage({ type: 'KUBEDECK_SYNC_GET_STATUS' });
     if (res.ok && res.snapshot) {
       setSnapshot(res.snapshot);
       setClientIdDraft(res.snapshot.state.customClientId);
+
+      const hasOAuth =
+        res.snapshot.hasManifestOAuth || res.snapshot.state.customClientId.trim().length > 0;
+      if (hasOAuth) {
+        // 表示時点の Google Drive 側タイムスタンプを非対話で取得して更新する
+        const refreshed = await sendSyncMessage({
+          type: 'KUBEDECK_SYNC_REFRESH_REMOTE',
+          interactive: false,
+        });
+        if (refreshed.ok && refreshed.snapshot) {
+          setSnapshot(refreshed.snapshot);
+          setClientIdDraft(refreshed.snapshot.state.customClientId);
+        }
+      }
     } else if (res.error) {
       setNotice({ kind: 'error', text: res.error });
     }
@@ -169,7 +187,7 @@ function OptionsApp(): React.JSX.Element {
       if (res.ok) {
         const text = res.message ?? fallbackSuccess;
         if (text) {
-          setNotice({ kind: 'success', text });
+          setNotice({ kind: res.conflictDetected ? 'warning' : 'success', text });
         }
       } else {
         setNotice({
@@ -202,6 +220,13 @@ function OptionsApp(): React.JSX.Element {
 
   const { state, settings, redirectUri, hasManifestOAuth } = snapshot;
   const hasOAuthConfigured = hasManifestOAuth || state.customClientId.trim().length > 0;
+  const conflict = hasTimestampConflict(state.localUpdatedAt, state.remoteUpdatedAt);
+  const hasBothTimestamps =
+    state.localUpdatedAt > 0 && state.remoteUpdatedAt !== null && state.remoteUpdatedAt > 0;
+  const isRemoteNewer =
+    hasBothTimestamps && (state.remoteUpdatedAt as number) > state.localUpdatedAt;
+  const isLocalNewer =
+    hasBothTimestamps && state.localUpdatedAt > (state.remoteUpdatedAt as number);
 
   return (
     <main className="options-container">
@@ -231,14 +256,69 @@ function OptionsApp(): React.JSX.Element {
 
       <section className="card">
         <h2>同期ステータスと操作</h2>
+        {/* Google Drive とローカルのタイムスタンプ比較および1時間以上誤差時の操作を1つのパネルに統合 */}
+        <div className={`timestamp-panel${conflict ? ' is-conflict' : ''}`}>
+          {conflict && state.remoteUpdatedAt !== null && (
+            <div className="conflict-header" role="alert">
+              <div className="conflict-title">
+                タイムスタンプに1時間以上の差があります（差: 約{' '}
+                {formatTimestampDiff(Math.abs(state.remoteUpdatedAt - state.localUpdatedAt))}）
+              </div>
+              <div className="conflict-desc">
+                {state.remoteUpdatedAt > state.localUpdatedAt
+                  ? 'Google Drive 側のデータの方が新しいです。どちらのデータを採用するか選択してください。'
+                  : 'ローカル側のデータの方が新しいです。どちらのデータを採用するか選択してください。'}
+              </div>
+            </div>
+          )}
+
+          <div className="timestamp-columns">
+            <div className={`timestamp-col${isRemoteNewer ? ' is-newer' : ''}`}>
+              <div className="timestamp-col-head">
+                <span className="timestamp-label">Google Drive 最終更新</span>
+                {isRemoteNewer && <span className="newer-badge">新しい</span>}
+              </div>
+              <div className="timestamp-value">{formatDateTime(state.remoteUpdatedAt)}</div>
+              {conflict && (
+                <button
+                  type="button"
+                  className={`btn timestamp-btn${isRemoteNewer ? ' btn-primary' : ''}`}
+                  disabled={busy || !hasOAuthConfigured}
+                  onClick={() => {
+                    void runAction({ type: 'KUBEDECK_SYNC_PULL', interactive: true });
+                  }}
+                >
+                  Google Drive からダウンロード
+                </button>
+              )}
+            </div>
+
+            <div className={`timestamp-col${isLocalNewer ? ' is-newer' : ''}`}>
+              <div className="timestamp-col-head">
+                <span className="timestamp-label">ローカル最終更新</span>
+                {isLocalNewer && <span className="newer-badge">新しい</span>}
+              </div>
+              <div className="timestamp-value">{formatDateTime(state.localUpdatedAt)}</div>
+              {conflict && (
+                <button
+                  type="button"
+                  className={`btn timestamp-btn${isLocalNewer ? ' btn-primary' : ''}`}
+                  disabled={busy || !hasOAuthConfigured}
+                  onClick={() => {
+                    void runAction({ type: 'KUBEDECK_SYNC_PUSH', interactive: true });
+                  }}
+                >
+                  ローカルからアップロード
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
         <div className="meta-grid">
           <div className="meta-item">
             <span className="meta-label">最終同期日時</span>
             <span className="meta-value">{formatDateTime(state.lastSyncedAt)}</span>
-          </div>
-          <div className="meta-item">
-            <span className="meta-label">ローカル最終更新</span>
-            <span className="meta-value">{formatDateTime(state.localUpdatedAt)}</span>
           </div>
           <div className="meta-item">
             <span className="meta-label">Drive 上の保存先</span>
@@ -333,81 +413,6 @@ function OptionsApp(): React.JSX.Element {
       </section>
 
       <section className="card">
-        <h2>OAuth 2.0 接続設定</h2>
-        {hasManifestOAuth ? (
-          <p className="card-description">
-            <code>manifest.json</code> の <code>oauth2.client_id</code> が設定されているため、Chrome 拡張機能の標準認証（<code>getAuthToken</code>）を使用します。
-          </p>
-        ) : (
-          <>
-            <p className="card-description">
-              Google Drive のアプリ専用領域（<code>{DRIVE_SYNC_SCOPE}</code>）のみにアクセスします。マイドライブ内の通常ファイルには一切アクセスしません。
-            </p>
-            <div className="field-group">
-              <label className="field-label" htmlFor="kubedeck-client-id">
-                OAuth 2.0 クライアント ID（ウェブアプリケーション）
-              </label>
-              <div className="input-row">
-                <input
-                  id="kubedeck-client-id"
-                  type="text"
-                  className="text-input"
-                  placeholder="1234567890-xxxx.apps.googleusercontent.com"
-                  value={clientIdDraft}
-                  disabled={busy}
-                  onChange={(e) => setClientIdDraft(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={busy}
-                  onClick={() => {
-                    void runAction(
-                      {
-                        type: 'KUBEDECK_SYNC_UPDATE_CONFIG',
-                        patch: { customClientId: clientIdDraft },
-                      },
-                      'クライアント ID を保存しました。',
-                    );
-                  }}
-                >
-                  保存
-                </button>
-              </div>
-            </div>
-
-            <div className="field-group">
-              <span className="field-label">承認済みリダイレクト URI</span>
-              <div className="input-row">
-                <input
-                  type="text"
-                  className="text-input"
-                  value={redirectUri}
-                  readOnly
-                />
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    void handleCopyRedirectUri();
-                  }}
-                >
-                  コピー
-                </button>
-              </div>
-            </div>
-
-            <ol className="setup-steps">
-              <li>Google Cloud Console で <strong>Google Drive API</strong> を有効にします。</li>
-              <li>OAuth 同意画面でスコープ <code>{DRIVE_SYNC_SCOPE}</code> を追加します。</li>
-              <li>「ウェブアプリケーション」の OAuth クライアント ID を作成し、上のリダイレクト URI を登録します。</li>
-              <li>発行されたクライアント ID を貼り付けて「保存」を押し、「Google Drive 同期を有効にする」をオンにします。</li>
-            </ol>
-          </>
-        )}
-      </section>
-
-      <section className="card">
         <h2>Google Drive で共有する設定</h2>
         <p className="card-description">
           以下は現在のローカル設定値と、Google Drive に保存・共有される内容の説明です。
@@ -446,6 +451,87 @@ function OptionsApp(): React.JSX.Element {
           ))}
         </ul>
       </section>
+
+      {/* 普段使わないためデフォルト折りたたみ・最下部に配置 */}
+      <details className="card card-collapsible">
+        <summary className="card-summary">
+          <h2>OAuth 2.0 接続設定</h2>
+          <span className="card-chevron" aria-hidden="true">▾</span>
+        </summary>
+        <div className="card-collapsible-body">
+          {hasManifestOAuth ? (
+            <p className="card-description">
+              <code>manifest.json</code> の <code>oauth2.client_id</code> が設定されているため、Chrome 拡張機能の標準認証（<code>getAuthToken</code>）を使用します。
+            </p>
+          ) : (
+            <>
+              <p className="card-description">
+                Google Drive のアプリ専用領域（<code>{DRIVE_SYNC_SCOPE}</code>）のみにアクセスします。マイドライブ内の通常ファイルには一切アクセスしません。
+              </p>
+              <div className="field-group">
+                <label className="field-label" htmlFor="kubedeck-client-id">
+                  OAuth 2.0 クライアント ID（ウェブアプリケーション）
+                </label>
+                <div className="input-row">
+                  <input
+                    id="kubedeck-client-id"
+                    type="text"
+                    className="text-input"
+                    placeholder="1234567890-xxxx.apps.googleusercontent.com"
+                    value={clientIdDraft}
+                    disabled={busy}
+                    onChange={(e) => setClientIdDraft(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={busy}
+                    onClick={() => {
+                      void runAction(
+                        {
+                          type: 'KUBEDECK_SYNC_UPDATE_CONFIG',
+                          patch: { customClientId: clientIdDraft },
+                        },
+                        'クライアント ID を保存しました。',
+                      );
+                    }}
+                  >
+                    保存
+                  </button>
+                </div>
+              </div>
+
+              <div className="field-group">
+                <span className="field-label">承認済みリダイレクト URI</span>
+                <div className="input-row">
+                  <input
+                    type="text"
+                    className="text-input"
+                    value={redirectUri}
+                    readOnly
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void handleCopyRedirectUri();
+                    }}
+                  >
+                    コピー
+                  </button>
+                </div>
+              </div>
+
+              <ol className="setup-steps">
+                <li>Google Cloud Console で <strong>Google Drive API</strong> を有効にします。</li>
+                <li>OAuth 同意画面でスコープ <code>{DRIVE_SYNC_SCOPE}</code> を追加します。</li>
+                <li>「ウェブアプリケーション」の OAuth クライアント ID を作成し、上のリダイレクト URI を登録します。</li>
+                <li>発行されたクライアント ID を貼り付けて「保存」を押し、「Google Drive 同期を有効にする」をオンにします。</li>
+              </ol>
+            </>
+          )}
+        </div>
+      </details>
     </main>
   );
 }

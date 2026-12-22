@@ -9,6 +9,40 @@ export const DRIVE_SYNC_FILE_NAME = 'kubedeck-settings.json';
 /** Google Drive アプリ専用領域のみの OAuth スコープ */
 export const DRIVE_SYNC_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 
+/** タイムスタンプ誤差の競合判定しきい値（1時間 = 3,600,000 ms） */
+export const DRIVE_SYNC_CONFLICT_THRESHOLD_MS = 60 * 60 * 1000;
+
+/**
+ * ローカルと Google Drive のタイムスタンプ誤差が1時間以上かどうかを判定する
+ * ※初回端末（localUpdatedAt === 0）やリモート未取得時は競合扱いにしない
+ */
+export function hasTimestampConflict(
+  localUpdatedAt: number,
+  remoteUpdatedAt: number | null,
+): boolean {
+  if (!localUpdatedAt || localUpdatedAt <= 0) return false;
+  if (remoteUpdatedAt === null || remoteUpdatedAt <= 0) return false;
+  return Math.abs(remoteUpdatedAt - localUpdatedAt) >= DRIVE_SYNC_CONFLICT_THRESHOLD_MS;
+}
+
+/**
+ * ミリ秒単位の時間差を日本語のわかりやすい表記へ整形する
+ */
+export function formatTimestampDiff(diffMs: number): string {
+  const totalMinutes = Math.max(1, Math.floor(Math.abs(diffMs) / (60 * 1000)));
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const minutes = totalMinutes % 60;
+
+  if (days > 0) {
+    return hours > 0 ? `${days}日${hours}時間` : `${days}日`;
+  }
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}時間${minutes}分` : `${hours}時間`;
+  }
+  return `${minutes}分`;
+}
+
 /**
  * Google Drive に保存する設定エンベロープ
  */
@@ -30,6 +64,7 @@ export type DriveSyncStatus =
   | 'idle'
   | 'syncing'
   | 'synced'
+  | 'conflict'
   | 'error'
   | 'unconfigured';
 
@@ -139,9 +174,9 @@ export const SYNCABLE_SETTINGS_CATALOG: SyncCatalogItem[] = [
   },
   {
     key: 'quickAddPlaylistId',
-    label: '再生リスト直接登録設定',
+    label: '後で見る設定',
     description:
-      'サムネイル左下のアイコンボタンの表示有無と、クリック時に直接登録する再生リストの指定です。',
+      'サムネイル左下の「後で見る」ボタンの表示有無と、追加先となる再生リストの指定です。',
   },
   {
     key: 'showSubscriptionStatusLine',
@@ -166,6 +201,12 @@ export const SYNCABLE_SETTINGS_CATALOG: SyncCatalogItem[] = [
     label: '「＋ 作成」ボタンの非表示',
     description:
       'YouTube ヘッダー右上にある「＋ 作成」ボタンを非表示にするかどうかです。',
+  },
+  {
+    key: 'player',
+    label: 'プレイヤー拡張設定',
+    description:
+      'タイムスタンプ＆チャプター表示、透明フロートコメント、字幕自動切替、カスタムおすすめ動画、SponsorBlock、ミニプレイヤー、就寝／休憩リマインダーの設定です。',
   },
 ];
 
@@ -219,6 +260,7 @@ export interface SyncStatusSnapshot {
  */
 export type SyncMessageRequest =
   | { type: 'KUBEDECK_SYNC_GET_STATUS' }
+  | { type: 'KUBEDECK_SYNC_REFRESH_REMOTE'; interactive?: boolean }
   | { type: 'KUBEDECK_SYNC_UPDATE_CONFIG'; patch: DriveSyncConfigPatch }
   | { type: 'KUBEDECK_SYNC_NOW'; interactive?: boolean }
   | { type: 'KUBEDECK_SYNC_PUSH'; interactive?: boolean }
@@ -232,6 +274,8 @@ export type SyncMessageRequest =
 export interface SyncMessageResponse {
   /** 成否 */
   ok: boolean;
+  /** 1時間以上のタイムスタンプ誤差による競合を検出したかどうか */
+  conflictDetected?: boolean;
   /** 同期ステータス情報 */
   snapshot?: SyncStatusSnapshot;
   /** ユーザー向けの処理結果メッセージ */

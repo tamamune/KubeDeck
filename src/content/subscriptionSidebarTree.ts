@@ -14,6 +14,7 @@ import {
 
 const SIDEBAR_SECTION_ID = 'ytc-sidebar-subs-section';
 const SIDEBAR_TREE_ID = 'ytc-sidebar-sub-folders';
+const MINI_SIDEBAR_SUBS_CLASS = 'ytc-mini-sidebar-subs-entry';
 const ACCORDION_TOGGLE_CLASS = 'ytc-sst-accordion-toggle';
 const EXPANDED_STORAGE_KEY = 'ytc-sidebar-expanded-folders';
 const ACCORDION_STORAGE_KEY = 'ytc-sidebar-sub-accordion-open';
@@ -71,6 +72,107 @@ let loadingChannels = false;
 let channelsLoadedOnce = false;
 let viewListenerAttached = false;
 let lastRenderKey = '';
+let drawerObserver: MutationObserver | null = null;
+let observedDrawer: HTMLElement | null = null;
+
+/**
+ * 展開サイドバー（ドロワー）が開いているかを判定する
+ */
+function isGuideDrawerOpen(): boolean {
+  const drawer = document.querySelector<HTMLElement>('tp-yt-app-drawer#guide');
+  if (!drawer) return true;
+  return drawer.hasAttribute('opened');
+}
+
+/**
+ * 展開サイドバーの開閉属性（opened）を監視し、開かれたタイミングで最新ツリーを描画する
+ */
+function ensureDrawerObserver(): void {
+  const drawer = document.querySelector<HTMLElement>('tp-yt-app-drawer#guide');
+  if (!drawer || drawer === observedDrawer) return;
+  drawerObserver?.disconnect();
+  observedDrawer = drawer;
+  drawerObserver = new MutationObserver(() => {
+    if (drawer.hasAttribute('opened')) {
+      refreshTree();
+    }
+  });
+  drawerObserver.observe(drawer, { attributes: true, attributeFilter: ['opened'] });
+}
+
+/**
+ * YouTube標準の登録チャンネルアイコンSVGを検索する
+ */
+function findNativeSubscriptionsSvg(): SVGElement | null {
+  const candidates = [
+    ...Array.from(
+      document.querySelectorAll<SVGElement>('ytd-guide-renderer a[href="/feed/subscriptions"] yt-icon svg'),
+    ).filter((svg) => !svg.closest(`#${SIDEBAR_SECTION_ID}`)),
+    ...Array.from(
+      document.querySelectorAll<SVGElement>('ytd-mini-guide-renderer a[href="/feed/subscriptions"] yt-icon svg'),
+    ),
+  ];
+
+  return (
+    candidates.find((svg) =>
+      Boolean(svg.querySelector('path, g, circle, rect, polygon, polyline, line')),
+    ) ?? null
+  );
+}
+
+/**
+ * 指定されたアイコンコンテナへ YouTube標準の登録チャンネルアイコンSVGを複製して差し込む
+ */
+function syncNativeIconInto(iconWrap: HTMLElement | null): void {
+  if (!iconWrap || iconWrap.dataset.ytcNativeIconSynced === 'true') return;
+  const sourceSvg = findNativeSubscriptionsSvg();
+  if (!sourceSvg) return;
+
+  const cloned = sourceSvg.cloneNode(true) as SVGElement;
+  cloned.setAttribute('width', '24');
+  cloned.setAttribute('height', '24');
+  cloned.setAttribute('aria-hidden', 'true');
+  iconWrap.replaceChildren(cloned);
+  iconWrap.dataset.ytcNativeIconSynced = 'true';
+}
+
+/**
+ * YouTube標準の登録チャンネルアイコンSVGを複製して独自ヘッダーのアイコンを統一する
+ */
+function syncNativeSubscriptionsIcon(section: HTMLElement): void {
+  syncNativeIconInto(
+    section.querySelector<HTMLElement>('.ytc-sidebar-subs-main-btn .ytc-sidebar-icon'),
+  );
+}
+
+/**
+ * ミニサイドバーに KubeDeck 独自の「登録チャンネル」ボタンを確保・同期する
+ * （YouTube標準要素のホバーポップアップを回避しつつ、クリックでフルサイズサイドバーを開く）
+ */
+function ensureMiniSidebarSubsButton(): void {
+  const miniItems = document.querySelector<HTMLElement>('ytd-mini-guide-renderer #items');
+  if (!miniItems) return;
+
+  let btn = miniItems.querySelector<HTMLButtonElement>(`.${MINI_SIDEBAR_SUBS_CLASS}`);
+  if (!btn) {
+    btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = MINI_SIDEBAR_SUBS_CLASS;
+    btn.title = '登録チャンネル';
+    btn.setAttribute('aria-label', '登録チャンネル');
+    btn.innerHTML = `<span class="ytc-sidebar-icon">${SUBSCRIPTIONS_ICON_SVG}</span><span class="ytc-mini-sidebar-label">登録チャンネル</span>`;
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openFullSidebarForSubscriptions();
+    });
+    miniItems.appendChild(btn);
+  }
+
+  syncNativeIconInto(btn.querySelector<HTMLElement>('.ytc-sidebar-icon'));
+  const activeKey = getActiveViewKey();
+  btn.classList.toggle('ytc-sidebar-active', activeKey !== 'none');
+}
 
 let expandedIds: Set<string> = loadExpandedIds();
 let accordionOpen: boolean = loadAccordionOpen();
@@ -153,61 +255,99 @@ function getChannelLookupKeys(ch: SubscribedChannelItem): string[] {
 }
 
 /**
- * フォルダ自身とその子孫フォルダに含まれるチャンネルキー集合を返す
+ * 全フォルダの配下ユニーク所属チャンネル数を1パス（メモ化）で算出する
  */
-function collectSubtreeChannelKeys(
-  folders: SubscriptionFolder[],
-  folderId: string,
-): Set<string> {
-  const childrenMap = new Map<string, SubscriptionFolder[]>();
+function buildSubtreeCountMap(folders: SubscriptionFolder[]): Map<string, number> {
   const folderMap = new Map<string, SubscriptionFolder>();
+  const childrenMap = new Map<string | null, SubscriptionFolder[]>();
+  const idSet = new Set(folders.map((f) => f.id));
+
   for (const f of folders) {
     folderMap.set(f.id, f);
-    if (f.parentId) {
-      const list = childrenMap.get(f.parentId) ?? [];
-      list.push(f);
-      childrenMap.set(f.parentId, list);
-    }
+    const parentKey = f.parentId && idSet.has(f.parentId) ? f.parentId : null;
+    const list = childrenMap.get(parentKey) ?? [];
+    list.push(f);
+    childrenMap.set(parentKey, list);
   }
 
-  const keys = new Set<string>();
-  const visited = new Set<string>();
-  const stack = [folderId];
-  while (stack.length > 0) {
-    const id = stack.pop()!;
-    if (visited.has(id)) continue;
-    visited.add(id);
+  const countMap = new Map<string, number>();
+
+  if (channelsCache.length > 0) {
+    const keyToChannelIdx = new Map<string, number>();
+    for (let i = 0; i < channelsCache.length; i++) {
+      for (const k of getChannelLookupKeys(channelsCache[i])) {
+        keyToChannelIdx.set(k, i);
+      }
+    }
+
+    const memo = new Map<string, Set<number>>();
+    const visiting = new Set<string>();
+
+    const collect = (id: string): Set<number> => {
+      const cached = memo.get(id);
+      if (cached) return cached;
+      if (visiting.has(id)) return new Set<number>();
+      visiting.add(id);
+
+      const result = new Set<number>();
+      const folder = folderMap.get(id);
+      if (folder) {
+        for (const k of folder.channelKeys) {
+          const idx = keyToChannelIdx.get(normalizeChannelKey(k));
+          if (idx !== undefined) result.add(idx);
+        }
+      }
+      for (const child of childrenMap.get(id) ?? []) {
+        for (const idx of collect(child.id)) {
+          result.add(idx);
+        }
+      }
+
+      visiting.delete(id);
+      memo.set(id, result);
+      countMap.set(id, result.size);
+      return result;
+    };
+
+    for (const f of folders) {
+      collect(f.id);
+    }
+    return countMap;
+  }
+
+  // キャッシュ未取得時は正規化キーのユニーク件数を集計する
+  const memoKeys = new Map<string, Set<string>>();
+  const visitingKeys = new Set<string>();
+
+  const collectKeys = (id: string): Set<string> => {
+    const cached = memoKeys.get(id);
+    if (cached) return cached;
+    if (visitingKeys.has(id)) return new Set<string>();
+    visitingKeys.add(id);
+
+    const result = new Set<string>();
     const folder = folderMap.get(id);
-    if (!folder) continue;
-    for (const k of folder.channelKeys) {
-      keys.add(normalizeChannelKey(k));
+    if (folder) {
+      for (const k of folder.channelKeys) {
+        result.add(normalizeChannelKey(k));
+      }
     }
-    const children = childrenMap.get(id) ?? [];
-    for (const child of children) {
-      stack.push(child.id);
+    for (const child of childrenMap.get(id) ?? []) {
+      for (const k of collectKeys(child.id)) {
+        result.add(k);
+      }
     }
-  }
-  return keys;
-}
 
-/**
- * フォルダ配下のユニーク所属チャンネル数を返す
- */
-function countSubtreeChannels(
-  folders: SubscriptionFolder[],
-  folderId: string,
-): number {
-  const keys = collectSubtreeChannelKeys(folders, folderId);
-  if (channelsCache.length === 0) {
-    return keys.size;
+    visitingKeys.delete(id);
+    memoKeys.set(id, result);
+    countMap.set(id, result.size);
+    return result;
+  };
+
+  for (const f of folders) {
+    collectKeys(f.id);
   }
-  let count = 0;
-  for (const ch of channelsCache) {
-    if (getChannelLookupKeys(ch).some((k) => keys.has(k))) {
-      count++;
-    }
-  }
-  return count;
+  return countMap;
 }
 
 /**
@@ -277,6 +417,21 @@ function syncAccordionVisualState(): void {
     const activeKey = getActiveViewKey();
     header.classList.toggle('ytc-sidebar-active', activeKey !== 'none');
   }
+
+  ensureMiniSidebarSubsButton();
+}
+
+/**
+ * 展開サイドバーが開いている場合、YouTube標準のガイドトグルボタンをクリックしてミニバーに戻す
+ */
+export function closeFullSidebarToMini(): void {
+  const drawer = document.querySelector<HTMLElement>('tp-yt-app-drawer#guide');
+  if (drawer && drawer.hasAttribute('opened')) {
+    const toggleBtn = document.querySelector<HTMLElement>(
+      'ytd-masthead #guide-button button, ytd-masthead #guide-button #button, #guide-button button, #guide-button #button',
+    );
+    toggleBtn?.click();
+  }
 }
 
 /**
@@ -305,7 +460,7 @@ function ensureSectionAndTree(): HTMLElement | null {
     mainBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      openSubscriptionFolderFeedPage({ kind: 'all' });
+      closeFullSidebarToMini();
     });
 
     const toggleBtn = document.createElement('button');
@@ -344,6 +499,7 @@ function ensureSectionAndTree(): HTMLElement | null {
     section.insertAdjacentElement('afterend', settingsBtn);
   }
 
+  syncNativeSubscriptionsIcon(section);
   syncAccordionVisualState();
   return section.querySelector<HTMLElement>(`#${SIDEBAR_TREE_ID}`);
 }
@@ -448,6 +604,7 @@ function renderTree(container: HTMLElement): void {
       list.push(f);
       childrenByParent.set(parentKey, list);
     }
+    const subtreeCountMap = buildSubtreeCountMap(folders);
 
     const renderNodes = (parentId: string | null, depth: number) => {
       const nodes = childrenByParent.get(parentId) ?? [];
@@ -499,7 +656,7 @@ function renderTree(container: HTMLElement): void {
         label.className = 'ytc-sst-label';
         label.textContent = folder.name;
 
-        const count = countSubtreeChannels(folders, folder.id);
+        const count = subtreeCountMap.get(folder.id) ?? 0;
         const badge = document.createElement('span');
         badge.className = 'ytc-sst-count';
         badge.textContent = String(count);
@@ -536,10 +693,30 @@ function refreshTree(): void {
   const container = ensureSectionAndTree();
   if (!container || !latestSettings) return;
   syncAccordionVisualState();
+  if (!isGuideDrawerOpen()) return;
   const nextKey = buildRenderKey(latestSettings);
-  if (nextKey === lastRenderKey) return;
+  if (nextKey === lastRenderKey && container.childElementCount > 0) return;
   lastRenderKey = nextKey;
   renderTree(container);
+}
+
+/**
+ * ミニサイドバーの登録チャンネル押下時に、右画面を変えずにフルサイズ展開サイドバーを開いてフォルダ一覧を表示する
+ */
+function openFullSidebarForSubscriptions(): void {
+  if (!accordionOpen) {
+    accordionOpen = true;
+    saveAccordionOpen();
+  }
+  const drawer = document.querySelector<HTMLElement>('tp-yt-app-drawer#guide');
+  if (drawer && !drawer.hasAttribute('opened')) {
+    const toggleBtn = document.querySelector<HTMLElement>(
+      'ytd-masthead #guide-button button, ytd-masthead #guide-button #button, #guide-button button, #guide-button #button',
+    );
+    toggleBtn?.click();
+    return;
+  }
+  refreshTree();
 }
 
 /**
@@ -550,16 +727,21 @@ export function applySubscriptionSidebarTree(
   _onUpdateSettings: (patch: Partial<ExtensionSettings>) => void,
 ): void {
   latestSettings = settings;
+  ensureDrawerObserver();
 
   if (!viewListenerAttached) {
     viewListenerAttached = true;
     window.addEventListener('ytc-sub-view-changed', () => {
       refreshTree();
     });
+    window.addEventListener('ytc-subscriptions-button-click', () => {
+      openFullSidebarForSubscriptions();
+    });
   }
 
   const container = ensureSectionAndTree();
-  if (container) {
+  ensureMiniSidebarSubsButton();
+  if (container && isGuideDrawerOpen()) {
     const nextKey = buildRenderKey(settings);
     if (nextKey !== lastRenderKey || container.childElementCount === 0) {
       lastRenderKey = nextKey;

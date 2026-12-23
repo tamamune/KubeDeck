@@ -78,6 +78,8 @@ export interface DriveSyncState {
   autoSync: boolean;
   /** オプション画面から入力されたカスタム OAuth 2.0 クライアント ID */
   customClientId: string;
+  /** オプション画面から入力されたカスタム OAuth 2.0 クライアント シークレット（リフレッシュトークン取得用・任意） */
+  customClientSecret: string;
   /** 最終同期成功日時（Unix ms） */
   lastSyncedAt: number | null;
   /** ローカル設定の最終更新日時（Unix ms） */
@@ -99,6 +101,7 @@ export const DEFAULT_DRIVE_SYNC_STATE: DriveSyncState = {
   enabled: false,
   autoSync: true,
   customClientId: '',
+  customClientSecret: '',
   lastSyncedAt: null,
   localUpdatedAt: 0,
   remoteUpdatedAt: null,
@@ -238,7 +241,7 @@ export const EXCLUDED_DATA_CATALOG: SyncCatalogItem[] = [
  * 同期設定の更新可能フィールド
  */
 export type DriveSyncConfigPatch = Partial<
-  Pick<DriveSyncState, 'enabled' | 'autoSync' | 'customClientId'>
+  Pick<DriveSyncState, 'enabled' | 'autoSync' | 'customClientId' | 'customClientSecret'>
 >;
 
 /**
@@ -253,6 +256,8 @@ export interface SyncStatusSnapshot {
   redirectUri: string;
   /** manifest.json に oauth2.client_id が設定されているか */
   hasManifestOAuth: boolean;
+  /** リフレッシュトークンが保存済みかどうか */
+  hasRefreshToken: boolean;
 }
 
 /**

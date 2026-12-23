@@ -21,23 +21,16 @@ import {
   CollectedTagVideo,
   DEFAULT_SETTINGS,
   ExtensionSettings,
-  FloatCommentEndBehavior,
-  FloatCommentPosition,
-  MiniPlayerCorner,
-  PlayerSettings,
-  SponsorBlockAction,
-  SponsorBlockCategory,
   TAG_COLLECTION_MAX_LIMITS,
   TagCollectionMaxLimit,
 } from '../shared/types';
-import { SPONSORBLOCK_CATEGORY_META } from './player/sponsorBlock';
 import { fetchUserPlaylists, PlaylistSummary } from './playlistFetcher';
 import { getCachedSubscribedChannels } from './subscriptionsFetcher';
 import { getCurrentVideoTags } from './videoTagCollector';
 
 const SETTINGS_MODAL_ID = 'ytc-settings-modal-backdrop';
 
-export type SettingsTab = 'general' | 'player' | 'notifications' | 'drive' | 'tags' | 'test';
+export type SettingsTab = 'general' | 'notifications' | 'drive' | 'tags' | 'test';
 type TagSortBy = 'count' | 'recent' | 'name';
 
 let modalBackdrop: HTMLElement | null = null;
@@ -48,6 +41,8 @@ let latestUpdateCallback: ((patch: Partial<ExtensionSettings>) => void) | null =
 let syncSnapshot: SyncStatusSnapshot | null = null;
 let clientIdDraft = '';
 let clientIdDirty = false;
+let clientSecretDraft = '';
+let clientSecretDirty = false;
 let busy = false;
 let notice: { kind: 'success' | 'warning' | 'error'; text: string } | null = null;
 let oauthCardExpanded = false;
@@ -259,9 +254,18 @@ async function runSyncAction(
       if (!clientIdDirty) {
         clientIdDraft = res.snapshot.state.customClientId;
       }
-      if (request.type === 'KUBEDECK_SYNC_UPDATE_CONFIG' && request.patch.customClientId !== undefined) {
+      if (!clientSecretDirty) {
+        clientSecretDraft = res.snapshot.state.customClientSecret;
+      }
+      if (
+        request.type === 'KUBEDECK_SYNC_UPDATE_CONFIG' &&
+        (request.patch.customClientId !== undefined ||
+          request.patch.customClientSecret !== undefined)
+      ) {
         clientIdDirty = false;
         clientIdDraft = res.snapshot.state.customClientId;
+        clientSecretDirty = false;
+        clientSecretDraft = res.snapshot.state.customClientSecret;
       }
     }
     if (res.ok) {
@@ -291,6 +295,9 @@ async function fetchSyncSnapshot(): Promise<void> {
     if (!clientIdDirty) {
       clientIdDraft = res.snapshot.state.customClientId;
     }
+    if (!clientSecretDirty) {
+      clientSecretDraft = res.snapshot.state.customClientSecret;
+    }
     renderModalContent();
 
     const hasOAuth =
@@ -305,6 +312,9 @@ async function fetchSyncSnapshot(): Promise<void> {
         syncSnapshot = refreshed.snapshot;
         if (!clientIdDirty) {
           clientIdDraft = refreshed.snapshot.state.customClientId;
+        }
+        if (!clientSecretDirty) {
+          clientSecretDraft = refreshed.snapshot.state.customClientSecret;
         }
         renderModalContent();
       }
@@ -951,14 +961,48 @@ function buildDriveTab(): HTMLElement {
       void runSyncAction(
         {
           type: 'KUBEDECK_SYNC_UPDATE_CONFIG',
-          patch: { customClientId: clientIdDraft },
+          patch: {
+            customClientId: clientIdDraft,
+            customClientSecret: clientSecretDraft,
+          },
         },
-        'クライアント ID を保存しました。',
+        'OAuth 2.0 接続設定を保存しました。',
       );
     });
     clientInputRow.append(clientInput, saveClientBtn);
     clientField.appendChild(clientInputRow);
     oauthBody.appendChild(clientField);
+
+    const secretField = el('div', 'ytc-modal-field');
+    secretField.appendChild(
+      el(
+        'label',
+        'ytc-modal-field-label',
+        'OAuth 2.0 クライアント シークレット（再起動後の自動再接続に推奨）',
+      ),
+    );
+    const secretInputRow = el('div', 'ytc-modal-input-row');
+    const secretInput = document.createElement('input');
+    secretInput.type = 'password';
+    secretInput.className = 'ytc-modal-input';
+    secretInput.id = 'ytc-modal-client-secret-input';
+    secretInput.placeholder = 'GOCSPX-xxxxxxxxxxxxxxxxxxxx';
+    secretInput.autocomplete = 'off';
+    secretInput.value = clientSecretDraft;
+    secretInput.disabled = busy;
+    secretInput.addEventListener('input', () => {
+      clientSecretDraft = secretInput.value;
+      clientSecretDirty = true;
+    });
+    secretInputRow.appendChild(secretInput);
+    secretField.appendChild(secretInputRow);
+    const refreshStatusText = syncSnapshot.hasRefreshToken
+      ? '自動再接続（リフレッシュトークン）: 有効'
+      : state.customClientSecret.trim().length > 0
+        ? '自動再接続（リフレッシュトークン）: 未取得（「今すぐ同期」を実行すると有効になります）'
+        : '自動再接続（リフレッシュトークン）: 未設定（クライアント シークレットを入力するとブラウザ再起動後も接続が維持されます）';
+    secretField.appendChild(el('p', 'ytc-modal-card-desc', refreshStatusText));
+    oauthBody.appendChild(secretField);
 
     const redirectField = el('div', 'ytc-modal-field');
     redirectField.appendChild(el('span', 'ytc-modal-field-label', '承認済みリダイレクト URI'));
@@ -1579,455 +1623,6 @@ function buildNotificationsTab(): HTMLElement {
 }
 
 /**
- * プレイヤー設定を部分更新する
- */
-function updatePlayerSettings(patch: Partial<PlayerSettings>): void {
-  if (!latestUpdateCallback) return;
-  latestUpdateCallback({
-    player: {
-      ...latestSettings.player,
-      ...patch,
-    },
-  });
-}
-
-/**
- * プレイヤータブ用のON/OFFトグル行を作成する
- */
-function createPlayerToggleRow(
-  label: string,
-  desc: string,
-  checked: boolean,
-  onChange: (next: boolean) => void,
-): HTMLElement {
-  const row = el('div', 'ytc-player-setting-row');
-  const meta = el('div', 'ytc-player-setting-meta');
-  meta.append(el('div', 'ytc-player-setting-label', label), el('div', 'ytc-player-setting-desc', desc));
-
-  const toggle = el('label', 'ytc-player-switch');
-  const input = document.createElement('input');
-  input.type = 'checkbox';
-  input.checked = checked;
-  input.addEventListener('change', () => onChange(input.checked));
-  const slider = el('span', 'ytc-player-switch-slider');
-  toggle.append(input, slider);
-
-  row.append(meta, toggle);
-  return row;
-}
-
-/**
- * 「プレイヤー」タブの内容を構築する
- */
-function buildPlayerTab(): HTMLElement {
-  const container = el('div', 'ytc-modal-stack');
-  const p = latestSettings.player;
-
-  // 1. タイムスタンプ＆チャプター
-  const tsCard = el('section', 'ytc-modal-card');
-  tsCard.appendChild(el('h3', 'ytc-modal-card-title', 'タイムスタンプ＆チャプター'));
-  tsCard.appendChild(
-    createPlayerToggleRow(
-      'ツールバーまとめ表示',
-      'コメント欄のタイムスタンプと動画チャプターをツールバーに件数表示し、一覧ポップアップからジャンプ可能にします（外国語は自動翻訳）。',
-      p.timestampsEnabled,
-      (next) => updatePlayerSettings({ timestampsEnabled: next }),
-    ),
-  );
-  container.appendChild(tsCard);
-
-  // 2. 透明フロートコメント
-  const fcCard = el('section', 'ytc-modal-card');
-  fcCard.appendChild(el('h3', 'ytc-modal-card-title', '透明フロートコメント'));
-  fcCard.appendChild(
-    createPlayerToggleRow(
-      '透明フロートコメントを表示',
-      '動画再生中にコメントを下から上へ自動スクロール表示します（ホバー・広告・一時停止中は停止、ドラッグで自由配置）。',
-      p.floatComments.enabled,
-      (next) => updatePlayerSettings({ floatComments: { ...p.floatComments, enabled: next } }),
-    ),
-  );
-
-  const fcControls = el('div', 'ytc-player-grid');
-
-  // 配置
-  const posWrap = el('label', 'ytc-player-field');
-  posWrap.appendChild(el('span', 'ytc-player-field-label', '配置'));
-  const posSelect = document.createElement('select');
-  posSelect.className = 'ytc-modal-select';
-  for (const opt of [
-    { value: 'left', label: '左' },
-    { value: 'right', label: '右' },
-    { value: 'manual', label: '手動（ドラッグ位置）' },
-  ] as const) {
-    const o = document.createElement('option');
-    o.value = opt.value;
-    o.textContent = opt.label;
-    o.selected = p.floatComments.position === opt.value;
-    posSelect.appendChild(o);
-  }
-  posSelect.addEventListener('change', () => {
-    updatePlayerSettings({
-      floatComments: { ...p.floatComments, position: posSelect.value as FloatCommentPosition },
-    });
-  });
-  posWrap.appendChild(posSelect);
-  fcControls.appendChild(posWrap);
-
-  // 終了時の挙動
-  const endWrap = el('label', 'ytc-player-field');
-  endWrap.appendChild(el('span', 'ytc-player-field-label', '終了時の挙動'));
-  const endSelect = document.createElement('select');
-  endSelect.className = 'ytc-modal-select';
-  for (const opt of [
-    { value: 'loop', label: 'ループ' },
-    { value: 'hide', label: '消す' },
-  ] as const) {
-    const o = document.createElement('option');
-    o.value = opt.value;
-    o.textContent = opt.label;
-    o.selected = p.floatComments.endBehavior === opt.value;
-    endSelect.appendChild(o);
-  }
-  endSelect.addEventListener('change', () => {
-    updatePlayerSettings({
-      floatComments: { ...p.floatComments, endBehavior: endSelect.value as FloatCommentEndBehavior },
-    });
-  });
-  endWrap.appendChild(endSelect);
-  fcControls.appendChild(endWrap);
-
-  // 文字サイズ
-  const fontWrap = el('label', 'ytc-player-field');
-  const fontLabel = el('span', 'ytc-player-field-label', `文字サイズ: ${p.floatComments.fontSize}px`);
-  const fontRange = document.createElement('input');
-  fontRange.type = 'range';
-  fontRange.min = '10';
-  fontRange.max = '24';
-  fontRange.step = '1';
-  fontRange.value = String(p.floatComments.fontSize);
-  fontRange.addEventListener('input', () => {
-    fontLabel.textContent = `文字サイズ: ${fontRange.value}px`;
-  });
-  fontRange.addEventListener('change', () => {
-    updatePlayerSettings({
-      floatComments: { ...p.floatComments, fontSize: Number(fontRange.value) },
-    });
-  });
-  fontWrap.append(fontLabel, fontRange);
-  fcControls.appendChild(fontWrap);
-
-  // スクロール速度
-  const speedWrap = el('label', 'ytc-player-field');
-  const formatSpeed = (v: number) => (v === 0 ? '停止' : `${v.toFixed(1)}倍`);
-  const speedLabel = el('span', 'ytc-player-field-label', `スクロール速度: ${formatSpeed(p.floatComments.scrollSpeed)}`);
-  const speedRange = document.createElement('input');
-  speedRange.type = 'range';
-  speedRange.min = '0';
-  speedRange.max = '3';
-  speedRange.step = '0.2';
-  speedRange.value = String(p.floatComments.scrollSpeed);
-  speedRange.addEventListener('input', () => {
-    speedLabel.textContent = `スクロール速度: ${formatSpeed(Number(speedRange.value))}`;
-  });
-  speedRange.addEventListener('change', () => {
-    updatePlayerSettings({
-      floatComments: { ...p.floatComments, scrollSpeed: Number(speedRange.value) },
-    });
-  });
-  speedWrap.append(speedLabel, speedRange);
-  fcControls.appendChild(speedWrap);
-
-  fcCard.appendChild(fcControls);
-  container.appendChild(fcCard);
-
-  // 3. 言語判定＆字幕自動操作
-  const subCard = el('section', 'ytc-modal-card');
-  subCard.appendChild(el('h3', 'ytc-modal-card-title', '言語判定＆字幕自動操作（日 / 外）'));
-  subCard.appendChild(
-    createPlayerToggleRow(
-      '自動で字幕を切り替え',
-      '音声トラック・コメント・タイトルから判定し、日本語動画は字幕OFF、外国語動画は字幕ON＋日本語（自動翻訳含む）を自動選択します。',
-      p.subtitleAuto.enabled,
-      (next) => updatePlayerSettings({ subtitleAuto: { enabled: next } }),
-    ),
-  );
-  container.appendChild(subCard);
-
-  // 4. カスタムおすすめ動画
-  const esCard = el('section', 'ytc-modal-card');
-  esCard.appendChild(el('h3', 'ytc-modal-card-title', 'カスタムおすすめ動画（4枚横並び）'));
-  esCard.appendChild(
-    createPlayerToggleRow(
-      'YouTube標準のおすすめを置き換える',
-      '1枚目は再生リストの次動画（無ければフォルダからランダム）、2〜4枚目は指定フォルダから重複なしでランダム表示します。',
-      p.customEndscreen.enabled,
-      (next) => updatePlayerSettings({ customEndscreen: { ...p.customEndscreen, enabled: next } }),
-    ),
-  );
-
-  const esControls = el('div', 'ytc-player-grid');
-  const secWrap = el('label', 'ytc-player-field');
-  const secLabel = el('span', 'ytc-player-field-label', `表示タイミング: 終了 ${p.customEndscreen.showBeforeEndSeconds} 秒前`);
-  const secRange = document.createElement('input');
-  secRange.type = 'range';
-  secRange.min = '5';
-  secRange.max = '60';
-  secRange.step = '1';
-  secRange.value = String(p.customEndscreen.showBeforeEndSeconds);
-  secRange.addEventListener('input', () => {
-    secLabel.textContent = `表示タイミング: 終了 ${secRange.value} 秒前`;
-  });
-  secRange.addEventListener('change', () => {
-    updatePlayerSettings({
-      customEndscreen: { ...p.customEndscreen, showBeforeEndSeconds: Number(secRange.value) },
-    });
-  });
-  secWrap.append(secLabel, secRange);
-  esControls.appendChild(secWrap);
-
-  const plWrap = el('label', 'ytc-player-field');
-  plWrap.appendChild(el('span', 'ytc-player-field-label', 'ランダム選出元フォルダ（再生リスト）'));
-  const plSelect = document.createElement('select');
-  plSelect.className = 'ytc-modal-select';
-  const defaultOpt = document.createElement('option');
-  defaultOpt.value = '';
-  defaultOpt.textContent = latestSettings.quickAddPlaylistTitle
-    ? `後で見る設定と同じ（${latestSettings.quickAddPlaylistTitle}）`
-    : '後で見る設定と同じ（未設定時は WL）';
-  defaultOpt.selected = !p.customEndscreen.folderPlaylistId;
-  plSelect.appendChild(defaultOpt);
-
-  if (userPlaylistsCache) {
-    for (const pl of userPlaylistsCache) {
-      const o = document.createElement('option');
-      o.value = pl.id;
-      o.textContent = `${pl.title}${pl.countText ? ` (${pl.countText})` : ''}`;
-      o.selected = p.customEndscreen.folderPlaylistId === pl.id;
-      plSelect.appendChild(o);
-    }
-  } else if (p.customEndscreen.folderPlaylistId) {
-    const o = document.createElement('option');
-    o.value = p.customEndscreen.folderPlaylistId;
-    o.textContent = p.customEndscreen.folderPlaylistTitle || p.customEndscreen.folderPlaylistId;
-    o.selected = true;
-    plSelect.appendChild(o);
-  }
-  plSelect.addEventListener('change', () => {
-    const found = userPlaylistsCache?.find((x) => x.id === plSelect.value);
-    updatePlayerSettings({
-      customEndscreen: {
-        ...p.customEndscreen,
-        folderPlaylistId: plSelect.value,
-        folderPlaylistTitle: found?.title ?? '',
-      },
-    });
-  });
-  plWrap.appendChild(plSelect);
-  esControls.appendChild(plWrap);
-
-  esCard.appendChild(esControls);
-  container.appendChild(esCard);
-
-  // 5. SponsorBlock
-  const sbCard = el('section', 'ytc-modal-card');
-  sbCard.appendChild(el('h3', 'ytc-modal-card-title', 'SponsorBlock'));
-  sbCard.appendChild(
-    createPlayerToggleRow(
-      'SponsorBlock を有効にする',
-      'スポンサー・自己宣伝・イントロ等をコミュニティデータに基づいてスキップ／ミュートします。',
-      p.sponsorBlock.enabled,
-      (next) => updatePlayerSettings({ sponsorBlock: { ...p.sponsorBlock, enabled: next } }),
-    ),
-  );
-  sbCard.appendChild(
-    createPlayerToggleRow(
-      'スキップ通知トーストを表示',
-      '自動スキップ時に「元に戻す」ボタン付き通知を表示します。',
-      p.sponsorBlock.showNotice,
-      (next) => updatePlayerSettings({ sponsorBlock: { ...p.sponsorBlock, showNotice: next } }),
-    ),
-  );
-  sbCard.appendChild(
-    createPlayerToggleRow(
-      'シークバー上に色バーを表示',
-      '対象区間を再生プログレスバー上に色分け表示します。',
-      p.sponsorBlock.showBarOverlay,
-      (next) => updatePlayerSettings({ sponsorBlock: { ...p.sponsorBlock, showBarOverlay: next } }),
-    ),
-  );
-
-  const sbGrid = el('div', 'ytc-player-grid');
-  const sbKeys = Object.keys(SPONSORBLOCK_CATEGORY_META) as SponsorBlockCategory[];
-  for (const cat of sbKeys) {
-    const meta = SPONSORBLOCK_CATEGORY_META[cat];
-    const field = el('label', 'ytc-player-field');
-    const lbl = el('span', 'ytc-player-field-label ytc-sb-field-label');
-    const dot = el('span', 'ytc-sb-dot');
-    dot.style.backgroundColor = meta.color;
-    lbl.append(dot, document.createTextNode(meta.label));
-
-    const select = document.createElement('select');
-    select.className = 'ytc-modal-select';
-    for (const opt of [
-      { value: 'skip', label: '自動スキップ' },
-      { value: 'manual', label: '手動ボタン' },
-      { value: 'mute', label: 'ミュート' },
-      { value: 'ignore', label: '無視' },
-    ] as const) {
-      const o = document.createElement('option');
-      o.value = opt.value;
-      o.textContent = opt.label;
-      o.selected = p.sponsorBlock.categories[cat] === opt.value;
-      select.appendChild(o);
-    }
-    select.addEventListener('change', () => {
-      updatePlayerSettings({
-        sponsorBlock: {
-          ...p.sponsorBlock,
-          categories: {
-            ...p.sponsorBlock.categories,
-            [cat]: select.value as SponsorBlockAction,
-          },
-        },
-      });
-    });
-
-    field.append(lbl, select);
-    sbGrid.appendChild(field);
-  }
-  sbCard.appendChild(sbGrid);
-  container.appendChild(sbCard);
-
-  // 6. スクロール追従ミニプレイヤー
-  const mpCard = el('section', 'ytc-modal-card');
-  mpCard.appendChild(el('h3', 'ytc-modal-card-title', 'スクロール追従ミニプレイヤー（カスタムPiP）'));
-  mpCard.appendChild(
-    createPlayerToggleRow(
-      'ミニプレイヤーを自動表示',
-      '視聴ページを下にスクロールすると Canvas 描画のミニプレイヤーを表示します。',
-      p.miniPlayer.enabled,
-      (next) => updatePlayerSettings({ miniPlayer: { ...p.miniPlayer, enabled: next } }),
-    ),
-  );
-  const mpControls = el('div', 'ytc-player-grid');
-  const cornerWrap = el('label', 'ytc-player-field');
-  cornerWrap.appendChild(el('span', 'ytc-player-field-label', '初期配置隅'));
-  const cornerSelect = document.createElement('select');
-  cornerSelect.className = 'ytc-modal-select';
-  for (const opt of [
-    { value: 'bottom-right', label: '右下' },
-    { value: 'bottom-left', label: '左下' },
-    { value: 'top-right', label: '右上' },
-    { value: 'top-left', label: '左上' },
-  ] as const) {
-    const o = document.createElement('option');
-    o.value = opt.value;
-    o.textContent = opt.label;
-    o.selected = p.miniPlayer.corner === opt.value;
-    cornerSelect.appendChild(o);
-  }
-  cornerSelect.addEventListener('change', () => {
-    updatePlayerSettings({
-      miniPlayer: { ...p.miniPlayer, corner: cornerSelect.value as MiniPlayerCorner },
-    });
-  });
-  cornerWrap.appendChild(cornerSelect);
-  mpControls.appendChild(cornerWrap);
-
-  const widthWrap = el('label', 'ytc-player-field');
-  const widthLabel = el('span', 'ytc-player-field-label', `横幅: ${p.miniPlayer.width}px`);
-  const widthRange = document.createElement('input');
-  widthRange.type = 'range';
-  widthRange.min = '280';
-  widthRange.max = '560';
-  widthRange.step = '16';
-  widthRange.value = String(p.miniPlayer.width);
-  widthRange.addEventListener('input', () => {
-    widthLabel.textContent = `横幅: ${widthRange.value}px`;
-  });
-  widthRange.addEventListener('change', () => {
-    updatePlayerSettings({
-      miniPlayer: { ...p.miniPlayer, width: Number(widthRange.value) },
-    });
-  });
-  widthWrap.append(widthLabel, widthRange);
-  mpControls.appendChild(widthWrap);
-  mpCard.appendChild(mpControls);
-  container.appendChild(mpCard);
-
-  // 7. 視聴管理・リマインダー
-  const rmCard = el('section', 'ytc-modal-card');
-  rmCard.appendChild(el('h3', 'ytc-modal-card-title', '視聴管理・リマインダー'));
-  rmCard.appendChild(
-    createPlayerToggleRow(
-      '就寝時間リマインダー',
-      '指定時間帯に動画を一時停止し、タブを閉じる／延長／夜更かし選択のオーバーレイを表示します。',
-      p.bedtimeReminder.enabled,
-      (next) => updatePlayerSettings({ bedtimeReminder: { ...p.bedtimeReminder, enabled: next } }),
-    ),
-  );
-  const bedControls = el('div', 'ytc-player-grid');
-  const startWrap = el('label', 'ytc-player-field');
-  startWrap.appendChild(el('span', 'ytc-player-field-label', '開始時刻'));
-  const startInput = document.createElement('input');
-  startInput.type = 'time';
-  startInput.className = 'ytc-modal-input';
-  startInput.value = p.bedtimeReminder.startTime;
-  startInput.addEventListener('change', () => {
-    if (startInput.value) {
-      updatePlayerSettings({ bedtimeReminder: { ...p.bedtimeReminder, startTime: startInput.value } });
-    }
-  });
-  startWrap.appendChild(startInput);
-  bedControls.appendChild(startWrap);
-
-  const endTimeWrap = el('label', 'ytc-player-field');
-  endTimeWrap.appendChild(el('span', 'ytc-player-field-label', '終了時刻'));
-  const endInput = document.createElement('input');
-  endInput.type = 'time';
-  endInput.className = 'ytc-modal-input';
-  endInput.value = p.bedtimeReminder.endTime;
-  endInput.addEventListener('change', () => {
-    if (endInput.value) {
-      updatePlayerSettings({ bedtimeReminder: { ...p.bedtimeReminder, endTime: endInput.value } });
-    }
-  });
-  endTimeWrap.appendChild(endInput);
-  bedControls.appendChild(endTimeWrap);
-  rmCard.appendChild(bedControls);
-
-  rmCard.appendChild(
-    createPlayerToggleRow(
-      '休憩リマインダー',
-      '設定した連続再生時間に達すると動画を一時停止して休憩を促します。',
-      p.breakReminder.enabled,
-      (next) => updatePlayerSettings({ breakReminder: { ...p.breakReminder, enabled: next } }),
-    ),
-  );
-  const breakControls = el('div', 'ytc-player-grid');
-  const intervalWrap = el('label', 'ytc-player-field');
-  intervalWrap.appendChild(el('span', 'ytc-player-field-label', '連続再生時間（分）'));
-  const intervalInput = document.createElement('input');
-  intervalInput.type = 'number';
-  intervalInput.min = '5';
-  intervalInput.max = '240';
-  intervalInput.step = '5';
-  intervalInput.className = 'ytc-modal-input';
-  intervalInput.value = String(p.breakReminder.intervalMinutes);
-  intervalInput.addEventListener('change', () => {
-    const val = Math.min(240, Math.max(5, Math.round(Number(intervalInput.value) || 60)));
-    updatePlayerSettings({ breakReminder: { ...p.breakReminder, intervalMinutes: val } });
-  });
-  intervalWrap.appendChild(intervalInput);
-  breakControls.appendChild(intervalWrap);
-  rmCard.appendChild(breakControls);
-
-  container.appendChild(rmCard);
-  return container;
-}
-
-/**
  * モーダル内部（タブ・本文）を再描画する
  */
 function renderModalContent(): void {
@@ -2058,8 +1653,6 @@ function renderModalContent(): void {
   body.innerHTML = '';
   if (activeTab === 'general') {
     body.appendChild(buildGeneralTab());
-  } else if (activeTab === 'player') {
-    body.appendChild(buildPlayerTab());
   } else if (activeTab === 'notifications') {
     body.appendChild(buildNotificationsTab());
   } else if (activeTab === 'drive') {
@@ -2090,6 +1683,7 @@ export function closeSettingsModal(): void {
   }
   notice = null;
   oauthCardExpanded = false;
+  clientSecretDirty = false;
 }
 
 /**
@@ -2147,18 +1741,6 @@ export function openSettingsModal(initialTab: SettingsTab = 'general'): void {
     renderModalContent();
   });
 
-  const playerTabBtn = el('button', 'ytc-modal-tab-btn', 'プレイヤー');
-  playerTabBtn.type = 'button';
-  playerTabBtn.dataset.ytcSettingsTab = 'player';
-  playerTabBtn.setAttribute('role', 'tab');
-  playerTabBtn.addEventListener('click', () => {
-    activeTab = 'player';
-    notice = null;
-    tagNotice = null;
-    renderModalContent();
-    void loadUserPlaylistsForModal(false);
-  });
-
   const notifTabBtn = el('button', 'ytc-modal-tab-btn', '通知設定');
   notifTabBtn.type = 'button';
   notifTabBtn.dataset.ytcSettingsTab = 'notifications';
@@ -2203,7 +1785,7 @@ export function openSettingsModal(initialTab: SettingsTab = 'general'): void {
     renderModalContent();
   });
 
-  tabBar.append(generalTabBtn, playerTabBtn, notifTabBtn, driveTabBtn, tagsTabBtn, testTabBtn);
+  tabBar.append(generalTabBtn, notifTabBtn, driveTabBtn, tagsTabBtn, testTabBtn);
 
   // 本文
   const body = el('div', 'ytc-modal-body');
@@ -2226,6 +1808,9 @@ export function openSettingsModal(initialTab: SettingsTab = 'general'): void {
       syncSnapshot = { ...syncSnapshot, state: nextState };
       if (!clientIdDirty) {
         clientIdDraft = nextState.customClientId;
+      }
+      if (!clientSecretDirty) {
+        clientSecretDraft = nextState.customClientSecret;
       }
       if (activeTab === 'drive') {
         renderModalContent();

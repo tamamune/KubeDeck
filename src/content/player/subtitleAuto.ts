@@ -52,7 +52,7 @@ function detectLanguage(audioLang: string, title: string): DetectedVideoLang {
   const titleIsJa = title.trim().length > 0 && !shouldTranslateToJapanese(title);
   const comments = sampleCommentsJapaneseRatio();
 
-  if (normAudio === 'ja') return 'ja';
+  if (normAudio === 'ja' || normAudio === 'jpn') return 'ja';
   if (normAudio && normAudio !== 'ja') {
     // 音声トラックが明確に外国語でも、タイトル・コメントが日本語優勢なら日本語と判定する
     if (titleIsJa && comments.count >= 3 && comments.ratio >= 0.7) {
@@ -97,7 +97,16 @@ function ensureButton(): HTMLButtonElement | null {
     });
   });
 
-  rightControls.insertBefore(btn, rightControls.firstChild);
+  // 表示順: コメント＆チャプター → 外国語日本語 → ツール
+  const tsBtn = rightControls.querySelector('.ytc-ts-btn');
+  const settingsBtn = rightControls.querySelector('.ytc-player-settings-btn');
+  if (tsBtn) {
+    rightControls.insertBefore(btn, tsBtn.nextSibling);
+  } else if (settingsBtn) {
+    rightControls.insertBefore(btn, settingsBtn);
+  } else {
+    rightControls.insertBefore(btn, rightControls.firstChild);
+  }
   langBtn = btn;
   return btn;
 }
@@ -173,15 +182,18 @@ export function updateSubtitleAuto(videoId: string, playerSettings: PlayerSettin
   }
 
   // コメント読み込み後に1回だけ再評価（手動操作前のみ）
-  if (!commentReEvaluated && !userOverrode && !autoAppliedForVideo) {
+  if (!commentReEvaluated && !userOverrode) {
     const comments = sampleCommentsJapaneseRatio();
     if (comments.count >= 3) {
       commentReEvaluated = true;
       void fetchVideoMetaFromMain().then((meta) => {
         if (!meta || currentVideoId !== videoId || userOverrode) return;
-        detectedLang = detectLanguage(meta.audioLang, meta.title);
-        renderButton();
-        void applyAutoSubtitle();
+        const nextLang = detectLanguage(meta.audioLang, meta.title);
+        if (nextLang !== detectedLang || !autoAppliedForVideo) {
+          detectedLang = nextLang;
+          renderButton();
+          void applyAutoSubtitle();
+        }
       });
     }
   }

@@ -2,6 +2,10 @@ import { ExtensionSettings } from '../../shared/types';
 import { resetCustomEndscreen, updateCustomEndscreen } from './customEndscreen';
 import { resetFloatComments, updateFloatComments } from './floatComments';
 import { resetMiniPlayer, updateMiniPlayer } from './miniPlayer';
+import {
+  resetPlayerSettingsPanel,
+  updatePlayerSettingsPanel,
+} from './playerSettingsPanel';
 import { resetSponsorBlock, updateSponsorBlock } from './sponsorBlock';
 import { resetSubtitleAuto, updateSubtitleAuto } from './subtitleAuto';
 import { resetTimestamps, updateTimestamps } from './timestamps';
@@ -29,6 +33,7 @@ export function applyPlayerFeatures(
       resetCustomEndscreen();
       resetSponsorBlock();
       resetMiniPlayer();
+      resetPlayerSettingsPanel();
     }
     document.documentElement.dataset.ytcCustomEndscreen = 'false';
     return;
@@ -41,6 +46,7 @@ export function applyPlayerFeatures(
   updateCustomEndscreen(videoId, settings);
   updateSponsorBlock(videoId, settings.player);
   updateMiniPlayer(videoId, settings.player);
+  updatePlayerSettingsPanel(videoId, settings, updateSettings);
 }
 
 /**
@@ -53,6 +59,7 @@ export function onPlayerNavigateStart(): void {
   resetCustomEndscreen();
   resetSponsorBlock();
   resetMiniPlayer();
+  resetPlayerSettingsPanel();
 }
 
 /**

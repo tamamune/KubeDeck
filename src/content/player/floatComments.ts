@@ -4,7 +4,8 @@ import {
   translateDescriptionToJapanese,
 } from '../descriptionTranslator';
 import { ExtensionSettings, PlayerSettings } from '../../shared/types';
-import { getMainVideo, getMoviePlayer, isAdCurrentlyPlaying } from './types';
+import { fetchCommentsFromMain } from './playerBridge';
+import { getMainVideo, getMoviePlayer, isAdCurrentlyPlaying, PlayerCommentItem } from './types';
 
 interface FloatCommentItem {
   key: string;
@@ -25,7 +26,13 @@ let settingsRef: PlayerSettings | null = null;
 let updateSettingsRef: ((patch: Partial<ExtensionSettings>) => void) | null = null;
 let overlayEl: HTMLElement | null = null;
 let listEl: HTMLElement | null = null;
+let itemsEl: HTMLElement | null = null;
 let commentItems: FloatCommentItem[] = [];
+let apiCommentItems: FloatCommentItem[] = [];
+let fetchedApiVideoId = '';
+let apiFetchInFlightVideoId = '';
+let apiRetriedVideoId = '';
+let apiRetryTimer: number | null = null;
 let renderedKeys = new Set<string>();
 let isHovered = false;
 let isDragging = false;
@@ -81,18 +88,52 @@ function resolveHandleDisplayName(handle: string, authorUrl: string, onResolved:
     });
 }
 
+function buildCommentKey(authorRaw: string, text: string): string {
+  return `${authorRaw}::${text.slice(0, 80)}`;
+}
+
+/**
+ * API 取得コメントと DOM 収集コメントを重複排除して統合する
+ */
+function mergeComments(
+  apiItems: FloatCommentItem[],
+  domItems: FloatCommentItem[],
+): FloatCommentItem[] {
+  const merged: FloatCommentItem[] = [];
+  const seen = new Set<string>();
+  for (const item of [...apiItems, ...domItems]) {
+    if (!item.text || seen.has(item.key)) continue;
+    seen.add(item.key);
+    merged.push(item);
+  }
+  return merged;
+}
+
+function toFloatCommentItem(item: PlayerCommentItem): FloatCommentItem {
+  return {
+    key: buildCommentKey(item.authorRaw, item.text),
+    avatarUrl: item.avatarUrl,
+    authorRaw: item.authorRaw,
+    authorUrl: item.authorUrl,
+    text: item.text,
+  };
+}
+
 /**
  * コメント欄 DOM から表示対象コメントを収集する
  */
 function collectCommentsFromDom(): FloatCommentItem[] {
-  const nodes = document.querySelectorAll<HTMLElement>(
-    'ytd-comment-thread-renderer > ytd-comment-view-model, ytd-comment-thread-renderer > #comment',
+  const threads = document.querySelectorAll<HTMLElement>(
+    'ytd-comments#comments ytd-comment-thread-renderer, ytd-comment-thread-renderer',
   );
   const items: FloatCommentItem[] = [];
   const seen = new Set<string>();
 
-  nodes.forEach((node) => {
-    const textEl = node.querySelector<HTMLElement>('#content-text');
+  threads.forEach((thread) => {
+    const node = thread.querySelector<HTMLElement>('ytd-comment-view-model, #comment') ?? thread;
+    const textEl =
+      node.querySelector<HTMLElement>('#content-text') ??
+      node.querySelector<HTMLElement>('yt-attributed-string#content-text, #content yt-attributed-string');
     const text = (textEl?.innerText || textEl?.textContent || '').replace(/\s+/g, ' ').trim();
     if (!text) return;
 
@@ -102,7 +143,7 @@ function collectCommentsFromDom(): FloatCommentItem[] {
     const img = node.querySelector<HTMLImageElement>('#author-thumbnail img');
     const avatarUrl = img?.getAttribute('src') || img?.currentSrc || '';
 
-    const key = `${authorRaw}::${text.slice(0, 80)}`;
+    const key = buildCommentKey(authorRaw, text);
     if (seen.has(key)) return;
     seen.add(key);
 
@@ -132,14 +173,20 @@ function applyOverlayStyle(): void {
     overlayEl.style.left = `${fc.manualX}%`;
     overlayEl.style.top = `${fc.manualY}%`;
     overlayEl.style.right = 'auto';
+    overlayEl.style.bottom = 'auto';
+    overlayEl.style.height = '100%';
   } else if (fc.position === 'right') {
     overlayEl.style.left = 'auto';
     overlayEl.style.right = '12px';
-    overlayEl.style.top = '10%';
+    overlayEl.style.top = '0';
+    overlayEl.style.bottom = '0';
+    overlayEl.style.height = 'auto';
   } else {
     overlayEl.style.left = '12px';
     overlayEl.style.right = 'auto';
-    overlayEl.style.top = '10%';
+    overlayEl.style.top = '0';
+    overlayEl.style.bottom = '0';
+    overlayEl.style.height = 'auto';
   }
 
   const shouldShow = fc.enabled && !hiddenByEnd && commentItems.length > 0;
@@ -230,27 +277,52 @@ function ensureOverlay(): HTMLElement | null {
 
   const wrapper = document.createElement('div');
   wrapper.className = OVERLAY_CLASS;
-  wrapper.addEventListener('mouseenter', () => {
-    isHovered = true;
-  });
-  wrapper.addEventListener('mouseleave', () => {
-    isHovered = false;
-  });
-  wrapper.addEventListener('wheel', (e) => {
-    e.stopPropagation();
-    if (listEl) {
-      scrollFloatPos = listEl.scrollTop;
-    }
-  }, { passive: true });
   bindDragEvents(wrapper);
 
   const list = document.createElement('div');
   list.className = 'ytc-fc-list';
+
+  // 再生直後は画面内を空にし、コメントを下端から登場させる上スペーサー
+  const topSpacer = document.createElement('div');
+  topSpacer.className = 'ytc-fc-spacer';
+
+  // コメント本体ラッパー（ここだけホバー・ホイール・ドラッグ・クリックを受信）
+  const items = document.createElement('div');
+  items.className = 'ytc-fc-items';
+  items.addEventListener('mouseenter', () => {
+    isHovered = true;
+  });
+  items.addEventListener('mouseleave', () => {
+    isHovered = false;
+  });
+  items.addEventListener(
+    'wheel',
+    (e: WheelEvent) => {
+      if (!listEl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const maxScroll = Math.max(0, listEl.scrollHeight - listEl.clientHeight);
+      const nextTop = Math.min(maxScroll, Math.max(0, listEl.scrollTop + e.deltaY));
+      listEl.scrollTop = nextTop;
+      scrollFloatPos = nextTop;
+    },
+    { passive: false },
+  );
+  items.addEventListener('click', (e) => {
+    e.stopPropagation();
+  });
+
+  // 最後のコメントが上端まで抜け切れる下スペーサー
+  const bottomSpacer = document.createElement('div');
+  bottomSpacer.className = 'ytc-fc-spacer';
+
+  list.append(topSpacer, items, bottomSpacer);
   wrapper.appendChild(list);
 
   player.appendChild(wrapper);
   overlayEl = wrapper;
   listEl = list;
+  itemsEl = items;
   renderedKeys.clear();
   scrollFloatPos = 0;
   return wrapper;
@@ -286,7 +358,7 @@ function createCommentRow(item: FloatCommentItem): HTMLElement {
     });
   }
 
-  const textSpan = document.createElement('span');
+  const textSpan = document.createElement('div');
   textSpan.className = 'ytc-fc-text';
   textSpan.textContent = item.text;
 
@@ -325,7 +397,11 @@ function createCommentRow(item: FloatCommentItem): HTMLElement {
     });
   }
 
-  row.append(avatar, authorSpan, textSpan, badge);
+  const head = document.createElement('div');
+  head.className = 'ytc-fc-row-head';
+  head.append(avatar, authorSpan, badge);
+
+  row.append(head, textSpan);
   return row;
 }
 
@@ -333,11 +409,11 @@ function createCommentRow(item: FloatCommentItem): HTMLElement {
  * 未描画のコメントを追加描画する
  */
 function syncCommentRows(): void {
-  if (!listEl) return;
+  if (!itemsEl) return;
   for (const item of commentItems) {
     if (renderedKeys.has(item.key)) continue;
     renderedKeys.add(item.key);
-    listEl.appendChild(createCommentRow(item));
+    itemsEl.appendChild(createCommentRow(item));
   }
 }
 
@@ -390,6 +466,54 @@ function stopScrollLoop(): void {
   }
 }
 
+function clearApiRetryTimer(): void {
+  if (apiRetryTimer !== null) {
+    window.clearTimeout(apiRetryTimer);
+    apiRetryTimer = null;
+  }
+}
+
+/**
+ * MAIN ワールド経由で対象動画のコメントを非同期取得する
+ */
+function requestApiComments(videoId: string): void {
+  if (!videoId || fetchedApiVideoId === videoId || apiFetchInFlightVideoId === videoId) {
+    return;
+  }
+  apiFetchInFlightVideoId = videoId;
+
+  void fetchCommentsFromMain(videoId).then((rawItems) => {
+    if (apiFetchInFlightVideoId === videoId) {
+      apiFetchInFlightVideoId = '';
+    }
+    if (currentVideoId !== videoId) return;
+
+    fetchedApiVideoId = videoId;
+    if (rawItems.length > 0) {
+      apiCommentItems = rawItems.map(toFloatCommentItem);
+      const domItems = collectCommentsFromDom();
+      commentItems = mergeComments(apiCommentItems, domItems);
+      syncCommentRows();
+      applyOverlayStyle();
+      startScrollLoop();
+      return;
+    }
+
+    // 初回取得も DOM も 0 件だった場合、1回だけ 2 秒後にリトライする
+    const domItems = collectCommentsFromDom();
+    if (domItems.length === 0 && apiRetriedVideoId !== videoId) {
+      apiRetriedVideoId = videoId;
+      clearApiRetryTimer();
+      apiRetryTimer = window.setTimeout(() => {
+        apiRetryTimer = null;
+        if (currentVideoId !== videoId || !settingsRef?.floatComments.enabled) return;
+        fetchedApiVideoId = '';
+        requestApiComments(videoId);
+      }, 600);
+    }
+  });
+}
+
 /**
  * 透明フロートコメントを更新する
  */
@@ -407,12 +531,18 @@ export function updateFloatComments(
   }
 
   if (videoId !== currentVideoId) {
+    clearApiRetryTimer();
     currentVideoId = videoId;
     commentItems = [];
+    apiCommentItems = [];
+    fetchedApiVideoId = '';
+    apiFetchInFlightVideoId = '';
+    apiRetriedVideoId = '';
     renderedKeys.clear();
     hiddenByEnd = false;
     scrollFloatPos = 0;
-    if (listEl) listEl.textContent = '';
+    if (itemsEl) itemsEl.textContent = '';
+    if (listEl) listEl.scrollTop = 0;
   }
 
   const el = ensureOverlay();
@@ -424,16 +554,23 @@ export function updateFloatComments(
     return;
   }
 
-  commentItems = collectCommentsFromDom();
+  const domItems = collectCommentsFromDom();
+  commentItems = mergeComments(apiCommentItems, domItems);
   syncCommentRows();
   applyOverlayStyle();
   startScrollLoop();
+  requestApiComments(videoId);
 }
 
 export function resetFloatComments(): void {
   stopScrollLoop();
+  clearApiRetryTimer();
   currentVideoId = '';
   commentItems = [];
+  apiCommentItems = [];
+  fetchedApiVideoId = '';
+  apiFetchInFlightVideoId = '';
+  apiRetriedVideoId = '';
   renderedKeys.clear();
   hiddenByEnd = false;
   scrollFloatPos = 0;
@@ -443,5 +580,6 @@ export function resetFloatComments(): void {
     overlayEl.remove();
     overlayEl = null;
     listEl = null;
+    itemsEl = null;
   }
 }

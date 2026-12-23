@@ -85,7 +85,7 @@ const ALL_CHANNELS_ICON_SVG = `
   </svg>
 `;
 
-interface MyPageMenuItem {
+export interface MyPageMenuItem {
   label: string;
   href: string;
   iconSvg: string;
@@ -486,7 +486,7 @@ function collectOtherItemsFromContainer(
 /**
  * サイドバーの「その他」セクションから項目一覧を収集する（未取得時はフォールバック）
  */
-function resolveOtherItems(): MyPageMenuItem[] {
+export function resolveOtherItems(): MyPageMenuItem[] {
   const items: MyPageMenuItem[] = [];
   const seenHrefs = new Set<string>();
 

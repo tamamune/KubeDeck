@@ -1,5 +1,7 @@
+import { fetchVideoCommentsInMain } from './commentFetcherMain';
 import {
   formatSecondsToTime,
+  parseTimeTextToSeconds,
   PlayerBridgeRequest,
   PlayerBridgeResponse,
   PlayerCaptionState,
@@ -86,13 +88,20 @@ function getPlayer(): YtMoviePlayerElement | null {
   return document.getElementById('movie_player') as YtMoviePlayerElement | null;
 }
 
+const INVALID_LANG_CODES = new Set(['und', 'zxx', 'mul', 'def', 'unk', 'mis']);
+
 /**
  * 言語コードを正規化する（例: "ja-JP" -> "ja"）
+ * 非言語コードや不正な形式は空文字を返す
  */
 function normalizeLangCode(raw: string): string {
   const trimmed = raw.trim().toLowerCase();
   if (!trimmed) return '';
-  return trimmed.split(/[-_]/)[0];
+  const code = trimmed.split(/[-_.]/)[0];
+  if (!/^[a-z]{2,3}$/.test(code) || INVALID_LANG_CODES.has(code)) {
+    return '';
+  }
+  return code;
 }
 
 /**
@@ -105,11 +114,12 @@ function detectAudioLanguage(
   try {
     const audioTrack = player?.getAudioTrack?.();
     if (audioTrack && typeof audioTrack.id === 'string') {
-      const match = audioTrack.id.match(/^([a-zA-Z]{2,3})(?:[-_.]|$)/);
-      if (match) return normalizeLangCode(match[1]);
+      const normalized = normalizeLangCode(audioTrack.id);
+      if (normalized) return normalized;
     }
     if (audioTrack?.captionTrack?.languageCode) {
-      return normalizeLangCode(audioTrack.captionTrack.languageCode);
+      const normalized = normalizeLangCode(audioTrack.captionTrack.languageCode);
+      if (normalized) return normalized;
     }
   } catch {
     // 無視してフォールバック
@@ -125,12 +135,14 @@ function detectAudioLanguage(
     const captionTracks = renderer && Array.isArray(renderer.captionTracks) ? renderer.captionTracks : [];
     for (const track of captionTracks) {
       if (isObj(track) && track.kind === 'asr' && typeof track.languageCode === 'string') {
-        return normalizeLangCode(track.languageCode);
+        const normalized = normalizeLangCode(track.languageCode);
+        if (normalized) return normalized;
       }
     }
     // 1つだけ手動字幕がある場合はそれもヒントとして利用
     if (captionTracks.length === 1 && isObj(captionTracks[0]) && typeof captionTracks[0].languageCode === 'string') {
-      return normalizeLangCode(captionTracks[0].languageCode);
+      const normalized = normalizeLangCode(captionTracks[0].languageCode);
+      if (normalized) return normalized;
     }
   } catch {
     // 無視
@@ -143,8 +155,8 @@ function detectAudioLanguage(
     for (const fmt of formats) {
       if (!isObj(fmt)) continue;
       if (isObj(fmt.audioTrack) && fmt.audioTrack.audioIsDefault && typeof fmt.audioTrack.id === 'string') {
-        const m = fmt.audioTrack.id.match(/^([a-zA-Z]{2,3})(?:[-_.]|$)/);
-        if (m) return normalizeLangCode(m[1]);
+        const normalized = normalizeLangCode(fmt.audioTrack.id);
+        if (normalized) return normalized;
       }
     }
   } catch {
@@ -154,13 +166,32 @@ function detectAudioLanguage(
   return '';
 }
 
+interface WatchFlexyElement extends HTMLElement {
+  __data?: { data?: unknown };
+  data?: unknown;
+}
+
+interface YtAppElement extends HTMLElement {
+  __data?: { data?: { response?: unknown } };
+  data?: { response?: unknown };
+}
+
 /**
- * ytInitialData から動画チャプター一覧を抽出する
+ * データツリー内の動画IDが対象 videoId と一致するか確認する
  */
-function extractChaptersFromData(): PlayerTimestampItem[] {
-  const win = window as unknown as { ytInitialData?: unknown };
-  const initialData = win.ytInitialData;
-  if (!initialData) return [];
+function matchesVideoId(data: unknown, videoId: string): boolean {
+  if (!isObj(data)) return false;
+  const currentEndpoint = isObj(data.currentVideoEndpoint) ? data.currentVideoEndpoint : null;
+  const watchEndpoint =
+    currentEndpoint && isObj(currentEndpoint.watchEndpoint) ? currentEndpoint.watchEndpoint : null;
+  return typeof watchEndpoint?.videoId === 'string' && watchEndpoint.videoId === videoId;
+}
+
+/**
+ * 単一のデータツリーから動画チャプター一覧を抽出する
+ */
+function extractChaptersFromSource(root: unknown, targetVideoId: string): PlayerTimestampItem[] {
+  if (!isObj(root)) return [];
 
   const chapters: PlayerTimestampItem[] = [];
   const seen = new Set<string>();
@@ -179,36 +210,114 @@ function extractChaptersFromData(): PlayerTimestampItem[] {
     });
   };
 
-  // multiMarkersPlayerBarRenderer.markersMap を優先探索
-  const markersMaps = findObjectsByKey(initialData, 'markersMap');
-  for (const mapVal of markersMaps) {
-    if (!Array.isArray(mapVal)) continue;
-    for (const entry of mapVal) {
-      if (!isObj(entry)) continue;
-      const key = typeof entry.key === 'string' ? entry.key : '';
-      if (key !== 'DESCRIPTION_CHAPTERS' && key !== 'AUTO_CHAPTERS') continue;
-      const value = isObj(entry.value) ? entry.value : null;
-      const list = value && Array.isArray(value.chapters) ? value.chapters : [];
-      for (const ch of list) {
-        if (!isObj(ch)) continue;
-        const renderer = isObj(ch.chapterRenderer) ? ch.chapterRenderer : ch;
-        const title = readText(renderer.title);
-        const startMs =
-          typeof renderer.timeRangeStartMillis === 'number'
-            ? renderer.timeRangeStartMillis
-            : NaN;
-        if (Number.isFinite(startMs) && title) {
-          addChapter(startMs / 1000, title);
+  // multiMarkersPlayerBarRenderer.markersMap を playerOverlays 配下のみから探索（関連動画の誤混入を防止）
+  if (isObj(root.playerOverlays)) {
+    const markersMaps = findObjectsByKey(root.playerOverlays, 'markersMap');
+    for (const mapVal of markersMaps) {
+      if (!Array.isArray(mapVal)) continue;
+      for (const entry of mapVal) {
+        if (!isObj(entry)) continue;
+        const key = typeof entry.key === 'string' ? entry.key : '';
+        if (
+          key !== 'DESCRIPTION_CHAPTERS' &&
+          key !== 'AUTO_CHAPTERS' &&
+          !key.includes('CHAPTER')
+        ) {
+          continue;
         }
-      }
-      if (chapters.length > 0) {
-        chapters.sort((a, b) => a.seconds - b.seconds);
-        return chapters;
+        const value = isObj(entry.value) ? entry.value : null;
+        const list = value && Array.isArray(value.chapters) ? value.chapters : [];
+        for (const ch of list) {
+          if (!isObj(ch)) continue;
+          const renderer = isObj(ch.chapterRenderer) ? ch.chapterRenderer : ch;
+          const title = readText(renderer.title);
+          const startMs =
+            typeof renderer.timeRangeStartMillis === 'number'
+              ? renderer.timeRangeStartMillis
+              : NaN;
+          if (Number.isFinite(startMs) && title) {
+            addChapter(startMs / 1000, title);
+          }
+        }
+        if (chapters.length > 0) {
+          chapters.sort((a, b) => a.seconds - b.seconds);
+          return chapters;
+        }
       }
     }
   }
 
+  // フォールバック: engagementPanels 配下のみの macroMarkersListItemRenderer から抽出
+  if (Array.isArray(root.engagementPanels)) {
+    const macroItems = findObjectsByKey(root.engagementPanels, 'macroMarkersListItemRenderer');
+    for (const item of macroItems) {
+      if (!isObj(item)) continue;
+      const title = readText(item.title);
+      if (!title) continue;
+
+      let seconds: number | null = null;
+      const onTap = isObj(item.onTap) ? item.onTap : null;
+      const watchEndpoint = onTap && isObj(onTap.watchEndpoint) ? onTap.watchEndpoint : null;
+      if (
+        typeof watchEndpoint?.videoId === 'string' &&
+        watchEndpoint.videoId &&
+        targetVideoId &&
+        watchEndpoint.videoId !== targetVideoId
+      ) {
+        continue;
+      }
+      if (typeof watchEndpoint?.startTimeSeconds === 'number') {
+        seconds = watchEndpoint.startTimeSeconds;
+      } else {
+        const timeDesc = readText(item.timeDescription);
+        if (timeDesc) {
+          seconds = parseTimeTextToSeconds(timeDesc);
+        }
+      }
+      if (seconds !== null) {
+        addChapter(seconds, title);
+      }
+    }
+    if (chapters.length > 0) {
+      chapters.sort((a, b) => a.seconds - b.seconds);
+      return chapters;
+    }
+  }
+
   return chapters;
+}
+
+/**
+ * ytd-watch-flexy / ytInitialData / ytd-app から動画チャプター一覧を抽出する
+ */
+function extractChaptersFromData(targetVideoId: string): PlayerTimestampItem[] {
+  const candidates: unknown[] = [];
+
+  // 優先1: SPA 遷移後にも更新される ytd-watch-flexy
+  const watchFlexy = document.querySelector('ytd-watch-flexy') as WatchFlexyElement | null;
+  const flexyData = watchFlexy?.__data?.data ?? watchFlexy?.data;
+  if (flexyData) candidates.push(flexyData);
+
+  // 優先2: 初期ロード時の window.ytInitialData
+  const win = window as unknown as { ytInitialData?: unknown };
+  if (win.ytInitialData) candidates.push(win.ytInitialData);
+
+  // 優先3: ytd-app のレスポンスデータ
+  const ytApp = document.querySelector('ytd-app') as YtAppElement | null;
+  const appResponse = ytApp?.__data?.data?.response ?? ytApp?.data?.response;
+  if (appResponse) candidates.push(appResponse);
+
+  for (const data of candidates) {
+    if (targetVideoId && !matchesVideoId(data, targetVideoId)) {
+      continue;
+    }
+    const found = extractChaptersFromSource(data, targetVideoId);
+    if (found.length > 0) {
+      return found;
+    }
+  }
+
+  return [];
 }
 
 /**
@@ -218,19 +327,36 @@ function handleGetVideoMeta(): PlayerVideoMeta {
   const player = getPlayer();
   const win = window as unknown as { ytInitialPlayerResponse?: Record<string, unknown> };
   const videoData = player?.getVideoData?.();
-  const playerResponse = player?.getPlayerResponse?.() ?? win.ytInitialPlayerResponse;
+  const urlVideoId = new URLSearchParams(location.search).get('v') ?? '';
+
+  const playerResp = player?.getPlayerResponse?.();
+  const initialResp = win.ytInitialPlayerResponse;
+  const getRespVideoId = (resp: Record<string, unknown> | undefined): string => {
+    const details = isObj(resp?.videoDetails) ? resp?.videoDetails : null;
+    return typeof details?.videoId === 'string' ? details.videoId : '';
+  };
+
+  // URL の videoId と一致する playerResponse を優先採用する
+  let playerResponse: Record<string, unknown> | undefined;
+  if (urlVideoId && getRespVideoId(playerResp) === urlVideoId) {
+    playerResponse = playerResp;
+  } else if (urlVideoId && getRespVideoId(initialResp) === urlVideoId) {
+    playerResponse = initialResp;
+  } else {
+    playerResponse = playerResp ?? initialResp;
+  }
+
   const videoDetails = isObj(playerResponse?.videoDetails) ? playerResponse?.videoDetails : null;
 
   const videoId =
     videoData?.video_id ??
     (typeof videoDetails?.videoId === 'string' ? videoDetails.videoId : '') ??
-    new URLSearchParams(location.search).get('v') ??
-    '';
+    urlVideoId;
 
   const title =
-    videoData?.title ??
-    (typeof videoDetails?.title === 'string' ? videoDetails.title : '') ??
-    '';
+    videoData?.title?.trim() ||
+    (typeof videoDetails?.title === 'string' ? videoDetails.title.trim() : '') ||
+    document.title.replace(/\s*-\s*YouTube\s*$/, '').trim();
 
   const shortDescription =
     typeof videoDetails?.shortDescription === 'string' ? videoDetails.shortDescription : '';
@@ -241,7 +367,7 @@ function handleGetVideoMeta(): PlayerVideoMeta {
       : Number(videoDetails?.lengthSeconds || 0);
 
   const audioLang = detectAudioLanguage(player, playerResponse);
-  const chapters = extractChaptersFromData();
+  const chapters = extractChaptersFromData(videoId);
   const isAdPlaying = Boolean(
     player &&
       (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')),
@@ -412,6 +538,33 @@ export function initPlayerMainBridge(): void {
       return;
     }
 
+    if (msg.action === 'fetchComments') {
+      const targetVideoId =
+        typeof msg.videoId === 'string' && msg.videoId
+          ? msg.videoId
+          : (getPlayer()?.getVideoData?.()?.video_id ?? '');
+      void Promise.resolve(fetchVideoCommentsInMain(targetVideoId))
+        .then((data) => {
+          const response: PlayerBridgeResponse = {
+            source: 'kubedeck-player-main',
+            requestId: msg.requestId!,
+            ok: true,
+            data,
+          };
+          window.postMessage(response, '*');
+        })
+        .catch((err) => {
+          const response: PlayerBridgeResponse = {
+            source: 'kubedeck-player-main',
+            requestId: msg.requestId!,
+            ok: false,
+            error: err instanceof Error ? err.message : 'コメント取得に失敗しました。',
+          };
+          window.postMessage(response, '*');
+        });
+      return;
+    }
+
     let response: PlayerBridgeResponse;
     try {
       let data: unknown;
@@ -451,4 +604,8 @@ export function initPlayerMainBridge(): void {
 
     window.postMessage(response, '*');
   });
+
+  // Content Script へ MAIN ワールドブリッジの初期化完了を通知
+  document.documentElement.dataset.ytcPlayerMainReady = 'true';
+  window.postMessage({ source: 'kubedeck-player-main', type: 'ready' }, '*');
 }

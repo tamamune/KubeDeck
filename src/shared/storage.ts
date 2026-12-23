@@ -747,6 +747,10 @@ export function mergeDriveSyncState(raw: unknown): DriveSyncState {
       typeof obj.customClientId === 'string'
         ? obj.customClientId
         : DEFAULT_DRIVE_SYNC_STATE.customClientId,
+    customClientSecret:
+      typeof obj.customClientSecret === 'string'
+        ? obj.customClientSecret
+        : DEFAULT_DRIVE_SYNC_STATE.customClientSecret,
     lastSyncedAt: typeof obj.lastSyncedAt === 'number' ? obj.lastSyncedAt : null,
     localUpdatedAt:
       typeof obj.localUpdatedAt === 'number'

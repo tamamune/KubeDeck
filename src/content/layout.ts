@@ -272,6 +272,12 @@ function collectShortsShelves(): ShortsShelfInfo[] {
   const results: ShortsShelfInfo[] = [];
 
   for (const container of innerContainers) {
+    // 通常動画リンクを含む混在コンテナ（ニュースのトピックセクション等）はショート棚から除外する
+    const hasRegularVideo = Array.from(container.children).some(
+      (el) => el instanceof HTMLElement && el.querySelector('a[href*="/watch"]') !== null,
+    );
+    if (hasRegularVideo) continue;
+
     const items = Array.from(container.children).filter(
       (el): el is HTMLElement =>
         el instanceof HTMLElement &&
@@ -326,6 +332,7 @@ function collectShortsShelves(): ShortsShelfInfo[] {
 function applyShortsShelfLayout(shortsColumns: number): void {
   const root = document.documentElement;
   const isShortsPage = location.pathname.startsWith('/shorts');
+  const isHomePage = location.pathname === '/' || location.pathname === '/feed/home';
   const shelves = isShortsPage ? [] : collectShortsShelves();
 
   if (shortsColumns > 0 && !isShortsPage) {
@@ -351,9 +358,13 @@ function applyShortsShelfLayout(shortsColumns: number): void {
         hlist.dataset.ytcShortsHlist = 'true';
       }
 
-      container.style.setProperty('--ytc-shorts-columns', String(shortsColumns));
-      shelf.style.setProperty('--ytd-rich-grid-items-per-row', String(shortsColumns));
-      shelf.style.setProperty('--ytd-rich-grid-slim-items-per-row', String(shortsColumns));
+      const effectiveShortsColumns =
+        inSearch && !isExpanded && items.length > 0
+          ? Math.min(shortsColumns, items.length)
+          : shortsColumns;
+      container.style.setProperty('--ytc-shorts-columns', String(effectiveShortsColumns));
+      shelf.style.setProperty('--ytd-rich-grid-items-per-row', String(effectiveShortsColumns));
+      shelf.style.setProperty('--ytd-rich-grid-slim-items-per-row', String(effectiveShortsColumns));
 
       // 純正1枚目の画像比率を計測して補完カードの縦横比を完全一致させる
       const firstImg = items[0]?.querySelector<HTMLImageElement>('img');
@@ -368,7 +379,7 @@ function applyShortsShelfLayout(shortsColumns: number): void {
       }
 
       // ホーム画面のみ、6個目以降を表示したいのにDOM上にアイテムが足りない場合は展開ボタンを1回押す
-      if (!inSearch && items.length < shortsColumns && section.dataset.ytcAutoExpanded !== 'true') {
+      if (isHomePage && !inSearch && items.length < shortsColumns && section.dataset.ytcAutoExpanded !== 'true') {
         const expandBtn = section.querySelector<HTMLButtonElement>(
           [
             '#show-more-button button',
@@ -381,7 +392,12 @@ function applyShortsShelfLayout(shortsColumns: number): void {
         );
         if (expandBtn) {
           section.dataset.ytcAutoExpanded = 'true';
+          const prevScrollY = window.scrollY;
           expandBtn.click();
+          expandBtn.blur();
+          if (window.scrollY !== prevScrollY) {
+            window.scrollTo(0, prevScrollY);
+          }
         }
       }
 

@@ -5,9 +5,11 @@ import {
   LiveFilterMode,
   SubscriptionFilterMode,
 } from '../shared/types';
+import { resolveOtherItems } from './accountMyPageMenu';
 import { countActiveFilters, SORT_MODE_LABELS } from './feedFilter';
 
 const TOOLS_BAR_CLASS = 'ytc-chip-tools';
+const HOME_OTHER_CHIPS_CLASS = 'ytc-home-other-chips';
 const FILTER_POPOVER_ID = 'ytc-feed-filter-popover';
 
 export interface TagBarState {
@@ -391,9 +393,79 @@ function openFeedFilterPopover(anchor: HTMLElement): void {
 }
 
 /**
+ * 「その他」項目一覧から「映画・音楽・ライブ」の3項目のみを順序固定で抽出する
+ */
+function pickHomeOtherItems(
+  items: ReturnType<typeof resolveOtherItems>,
+): ReturnType<typeof resolveOtherItems> {
+  const matchers: Array<(item: (typeof items)[number]) => boolean> = [
+    (item) => item.href.includes('/feed/storefront') || /^(?:映画|Movies)/i.test(item.label),
+    (item) =>
+      item.href.includes('/channel/UC-9-kyTW8ZkZNDHQJ6FgpwQ') ||
+      /^(?:音楽|Music)$/i.test(item.label),
+    (item) =>
+      item.href.includes('/channel/UC4R8DWoMoI7CAwX8_LjQHig') ||
+      /^(?:ライブ|Live)$/i.test(item.label),
+  ];
+
+  const picked: ReturnType<typeof resolveOtherItems> = [];
+  for (const matcher of matchers) {
+    const found = items.find(matcher);
+    if (found) picked.push(found);
+  }
+  return picked;
+}
+
+/**
+ * ホーム画面のツールバー左側に「その他」メニューの映画・音楽・ライブの3項目チップを同期する
+ */
+function syncHomeOtherChips(tools: HTMLElement, include: boolean): void {
+  let container = tools.querySelector<HTMLElement>(`:scope > .${HOME_OTHER_CHIPS_CLASS}`);
+  if (!include) {
+    container?.remove();
+    tools.classList.remove('ytc-chip-tools-has-other');
+    return;
+  }
+
+  tools.classList.add('ytc-chip-tools-has-other');
+  if (!container) {
+    container = document.createElement('div');
+    container.className = HOME_OTHER_CHIPS_CLASS;
+    container.setAttribute('role', 'navigation');
+    container.setAttribute('aria-label', 'その他');
+    tools.insertBefore(container, tools.firstChild);
+  }
+
+  const items = pickHomeOtherItems(resolveOtherItems());
+  const signature = items.map((item) => `${item.label}|${item.href}`).join('\n');
+  if (container.dataset.ytcOtherSig === signature) {
+    return;
+  }
+
+  container.dataset.ytcOtherSig = signature;
+  const fragment = document.createDocumentFragment();
+  for (const item of items) {
+    const link = document.createElement('a');
+    link.className = 'ytc-home-other-chip';
+    link.href = item.href;
+    link.textContent = item.label;
+    if (item.external) {
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+    }
+    fragment.appendChild(link);
+  }
+  container.replaceChildren(fragment);
+}
+
+/**
  * タグバー下の2行目右側にツールエリア（並び替え・フィルタ・動画列数・ショート列数）を挿入・更新する
  */
-function ensureToolsBar(wrapper: HTMLElement, state: TagBarState): void {
+function ensureToolsBar(
+  wrapper: HTMLElement,
+  state: TagBarState,
+  includeHomeOtherChips = false,
+): void {
   let tools = wrapper.querySelector<HTMLElement>(`:scope > .${TOOLS_BAR_CLASS}`);
   if (!tools) {
     tools = document.createElement('div');
@@ -478,6 +550,8 @@ function ensureToolsBar(wrapper: HTMLElement, state: TagBarState): void {
     wrapper.appendChild(tools);
   }
 
+  syncHomeOtherChips(tools, includeHomeOtherChips);
+
   const sortSelect = tools.querySelector<HTMLSelectElement>('[data-ytc-tool-sort]');
   if (sortSelect && sortSelect.value !== state.feedFilter.sortMode) {
     sortSelect.value = state.feedFilter.sortMode;
@@ -526,7 +600,8 @@ export function applyTagBarSettings(
     .querySelectorAll<HTMLElement>('ytd-feed-filter-chip-bar-renderer')
     .forEach((bar) => {
       const wrapper = bar.querySelector<HTMLElement>('#chips-wrapper') ?? bar;
-      ensureToolsBar(wrapper, state);
+      const isHomeChipBar = Boolean(bar.closest('ytd-browse[page-subtype="home"]'));
+      ensureToolsBar(wrapper, state, isHomeChipBar);
     });
 
   document

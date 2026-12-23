@@ -16,14 +16,26 @@ import {
 } from '../shared/storage';
 import {
   clearCachedAccessToken,
-  downloadSettingsFile,
+  clearTokenRefreshAlarm,
   DriveAuthUnconfiguredError,
-  findSettingsFile,
+  getAccessToken,
   getDriveRedirectUri,
   hasManifestOAuthConfig,
-  uploadSettingsFile,
+  hasStoredRefreshToken,
+  TOKEN_REFRESH_ALARM_NAME,
   withValidToken,
+} from './googleAuthClient';
+import {
+  downloadSettingsFile,
+  DriveApiError,
+  findSettingsFile,
+  uploadSettingsFile,
 } from './googleDriveClient';
+
+/** HTTP 401 応答判定ヘルパー */
+function isUnauthorizedError(err: unknown): boolean {
+  return err instanceof DriveApiError && err.status === 401;
+}
 
 /** ローカル設定変更時の自動アップロード待機時間（ms） */
 const AUTO_PUSH_DEBOUNCE_MS = 3000;
@@ -60,11 +72,14 @@ export async function getSyncStatusSnapshot(): Promise<SyncStatusSnapshot> {
       ? { ...state, status: 'unconfigured' }
       : state;
 
+  const hasRefreshToken = await hasStoredRefreshToken(normalizedState.customClientId.trim());
+
   return {
     state: normalizedState,
     settings,
     redirectUri: getDriveRedirectUri(),
     hasManifestOAuth,
+    hasRefreshToken,
   };
 }
 
@@ -89,10 +104,15 @@ export async function updateSyncConfig(
     typeof patch.customClientId === 'string'
       ? patch.customClientId.trim()
       : current.customClientId;
+  const nextCustomClientSecret =
+    typeof patch.customClientSecret === 'string'
+      ? patch.customClientSecret.trim()
+      : current.customClientSecret;
 
   const clientIdChanged = nextCustomClientId !== current.customClientId;
-  if (clientIdChanged) {
-    await clearCachedAccessToken();
+  const clientSecretChanged = nextCustomClientSecret !== current.customClientSecret;
+  if (clientIdChanged || clientSecretChanged) {
+    await clearCachedAccessToken(undefined, { clearAll: true });
   }
 
   const nextHasConfig = hasManifestOAuthConfig() || nextCustomClientId.length > 0;
@@ -103,6 +123,7 @@ export async function updateSyncConfig(
     enabled: nextEnabled,
     autoSync: nextAutoSync,
     customClientId: nextCustomClientId,
+    customClientSecret: nextCustomClientSecret,
     status: nextHasConfig ? (current.status === 'unconfigured' ? 'idle' : current.status) : 'unconfigured',
     lastError: nextHasConfig ? null : current.lastError,
   });
@@ -145,12 +166,18 @@ export async function pushToDrive(interactive = true): Promise<SyncMessageRespon
       settings,
     };
 
-    const meta = await withValidToken(currentState.customClientId, interactive, async (token) => {
-      const existing = currentState.driveFileId
-        ? { id: currentState.driveFileId, name: '' }
-        : await findSettingsFile(token);
-      return uploadSettingsFile(token, envelope, existing?.id ?? null);
-    });
+    const meta = await withValidToken(
+      currentState.customClientId,
+      currentState.customClientSecret,
+      interactive,
+      async (token) => {
+        const existing = currentState.driveFileId
+          ? { id: currentState.driveFileId, name: '' }
+          : await findSettingsFile(token);
+        return uploadSettingsFile(token, envelope, existing?.id ?? null);
+      },
+      isUnauthorizedError,
+    );
 
     await patchDriveSyncState({
       status: 'synced',
@@ -200,12 +227,18 @@ export async function pullFromDrive(interactive = true): Promise<SyncMessageResp
   try {
     await patchDriveSyncState({ status: 'syncing', lastError: null });
 
-    const result = await withValidToken(currentState.customClientId, interactive, async (token) => {
-      const file = await findSettingsFile(token);
-      if (!file) return null;
-      const envelope = await downloadSettingsFile(token, file.id);
-      return { fileId: file.id, envelope };
-    });
+    const result = await withValidToken(
+      currentState.customClientId,
+      currentState.customClientSecret,
+      interactive,
+      async (token) => {
+        const file = await findSettingsFile(token);
+        if (!file) return null;
+        const envelope = await downloadSettingsFile(token, file.id);
+        return { fileId: file.id, envelope };
+      },
+      isUnauthorizedError,
+    );
 
     if (!result) {
       await patchDriveSyncState({
@@ -276,12 +309,18 @@ export async function refreshRemoteTimestamp(
   }
 
   try {
-    const remote = await withValidToken(currentState.customClientId, interactive, async (token) => {
-      const file = await findSettingsFile(token);
-      if (!file) return null;
-      const envelope = await downloadSettingsFile(token, file.id);
-      return { fileId: file.id, envelope };
-    });
+    const remote = await withValidToken(
+      currentState.customClientId,
+      currentState.customClientSecret,
+      interactive,
+      async (token) => {
+        const file = await findSettingsFile(token);
+        if (!file) return null;
+        const envelope = await downloadSettingsFile(token, file.id);
+        return { fileId: file.id, envelope };
+      },
+      isUnauthorizedError,
+    );
 
     if (!remote) {
       await patchDriveSyncState({
@@ -353,12 +392,18 @@ export async function syncNow(interactive = true): Promise<SyncMessageResponse> 
   try {
     await patchDriveSyncState({ status: 'syncing', lastError: null });
 
-    const remote = await withValidToken(currentState.customClientId, interactive, async (token) => {
-      const file = await findSettingsFile(token);
-      if (!file) return null;
-      const envelope = await downloadSettingsFile(token, file.id);
-      return { fileId: file.id, envelope };
-    });
+    const remote = await withValidToken(
+      currentState.customClientId,
+      currentState.customClientSecret,
+      interactive,
+      async (token) => {
+        const file = await findSettingsFile(token);
+        if (!file) return null;
+        const envelope = await downloadSettingsFile(token, file.id);
+        return { fileId: file.id, envelope };
+      },
+      isUnauthorizedError,
+    );
 
     // リモートにファイルが存在しない場合は現在のローカル設定を初回保存する
     if (!remote) {
@@ -457,7 +502,8 @@ export async function signOutDrive(): Promise<SyncMessageResponse> {
   }
 
   const current = await loadDriveSyncState();
-  await clearCachedAccessToken();
+  await clearCachedAccessToken(undefined, { clearAll: true });
+  await clearTokenRefreshAlarm();
 
   const hasConfig = hasAnyOAuthConfig(current);
   await patchDriveSyncState({
@@ -512,11 +558,27 @@ export function initializeDriveSync(): void {
     scheduleAutoPush();
   });
 
-  // 起動時に同期が有効かつ設定済みなら非対話で初回同期を試みる
-  void (async () => {
-    const state = await loadDriveSyncState();
-    if (state.enabled && hasAnyOAuthConfig(state)) {
-      await syncNow(false);
-    }
-  })();
+  // 有効期限5分前の先行更新アラームを処理する
+  chrome.alarms?.onAlarm.addListener((alarm) => {
+    if (alarm.name !== TOKEN_REFRESH_ALARM_NAME) return;
+    void (async () => {
+      const state = await loadDriveSyncState();
+      if (!state.enabled || !hasAnyOAuthConfig(state)) return;
+      try {
+        await getAccessToken(state.customClientId, state.customClientSecret, false);
+      } catch {
+        // 先行更新失敗時は status / lastError を汚さず次回同期に任せる
+      }
+    })();
+  });
+
+  // 起動直後はネットワーク・プロファイル準備待ちのため 2.5 秒遅延して初回同期を試みる
+  setTimeout(() => {
+    void (async () => {
+      const state = await loadDriveSyncState();
+      if (state.enabled && hasAnyOAuthConfig(state)) {
+        await syncNow(false);
+      }
+    })();
+  }, 2500);
 }

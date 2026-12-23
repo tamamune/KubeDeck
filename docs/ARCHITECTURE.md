@@ -1,11 +1,13 @@
 # ARCHITECTURE
 
-`src/` 配下のファイル構成マップ（全 32 ファイル）。
+`src/` 配下のファイル構成マップ（全 48 ファイル）。
 
 ## `src/background/`
 - `src/background/index.ts`：Background Service Worker エントリ（初期設定・YouTube タブのズーム制御・同期メッセージ受信）
 - `src/background/driveSyncService.ts`：Google Drive との設定同期オーケストレーションおよび同期状態管理（push / pull / syncNow / 設定変更 / サインアウト）
-- `src/background/googleDriveClient.ts`：Google Drive API（`appDataFolder`）アクセスおよび OAuth2 トークン管理クライアント
+- `src/background/googleAuthClient.ts`：OAuth 2.0 認証・トークン管理クライアント（Authorization Code Flow + PKCE / リフレッシュトークン自動更新 / Implicit Flow フォールバック / 先行更新アラーム）
+- `src/background/googleDriveClient.ts`：Google Drive API（`appDataFolder`）ファイル検索・ダウンロード・アップロードクライアント
+- `src/background/translateService.ts`：Google 翻訳エンドポイントを用いたテキストの日本語翻訳サービス（長文チャンク分割・メモリキャッシュ管理）
 
 ## `src/content/`
 - `src/content/index.ts`：Content Script エントリポイント（設定読み込み・監視・各機能モジュールの初期化と適用）
@@ -30,6 +32,7 @@
 - `src/content/subscriptionWeeklyView.ts`：登録チャンネルの新着動画を日付ごとにまとめて表示する週間ビュー UI
 - `src/content/settingsModal.ts`：YouTube 画面上に表示する拡張機能の設定モーダル UI（各種カスタマイズ・Drive 同期設定）
 - `src/content/videoTagCollector.ts`：視聴中動画のハッシュタグおよび動画タグを収集して設定へ保存するモジュール
+- `src/content/descriptionTranslator.ts`：説明欄テキストの日本語翻訳判定および Background 経由での翻訳取得・キャッシュ／重複リクエスト抑止モジュール
 
 ## `src/content/player/`
 - `src/content/player/index.ts`：視聴ページのプレイヤー拡張機能群を統合管理するエントリ
@@ -43,6 +46,8 @@
 - `src/content/player/sponsorBlock.ts`：SponsorBlock API 連携（シークバー色表示・自動スキップ・手動スキップボタン・ミュート・元に戻す通知）
 - `src/content/player/miniPlayer.ts`：スクロール追従 Canvas ミニプレイヤー（4隅配置・ドラッグ移動・クリック再生/一時停止・下部シークバー）
 - `src/content/player/watchReminders.ts`：就寝時間リマインダー・休憩リマインダーの監視とオーバーレイ表示
+- `src/content/player/playerSettingsPanel.ts`：YouTube プレイヤー右下ツールバーに埋め込む全プレイヤー設定ポップアップパネル UI
+- `src/content/player/commentFetcherMain.ts`：MAIN ワールドで YouTube 内部 API（`/youtubei/v1/next`）から視聴動画のコメント一覧を取得するモジュール
 
 ## `src/options/`
 - `src/options/index.tsx`：拡張機能オプション画面（Google Drive 同期設定・同期対象確認等）の React エントリ

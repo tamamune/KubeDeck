@@ -32,19 +32,29 @@ export interface PlayerCaptionState {
   isAutoTranslated: boolean;
 }
 
+/** ブリッジ経由で受け渡すコメント1件 */
+export interface PlayerCommentItem {
+  avatarUrl: string;
+  authorRaw: string;
+  authorUrl: string;
+  text: string;
+}
+
 /** ブリッジ要求アクション */
 export type PlayerBridgeAction =
   | 'getVideoMeta'
   | 'getCaptionState'
   | 'setSubtitlesOff'
   | 'setSubtitlesJapanese'
-  | 'toggleSubtitles';
+  | 'toggleSubtitles'
+  | 'fetchComments';
 
 /** Content -> MAIN ブリッジリクエスト */
 export interface PlayerBridgeRequest {
   source: 'kubedeck-player-cs';
   requestId: string;
   action: PlayerBridgeAction;
+  videoId?: string;
 }
 
 /** MAIN -> Content ブリッジレスポンス */

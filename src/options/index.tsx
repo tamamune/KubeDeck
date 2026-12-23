@@ -129,6 +129,7 @@ function formatSettingPreview(key: string, settings: ExtensionSettings): string 
 function OptionsApp(): React.JSX.Element {
   const [snapshot, setSnapshot] = useState<SyncStatusSnapshot | null>(null);
   const [clientIdDraft, setClientIdDraft] = useState('');
+  const [clientSecretDraft, setClientSecretDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'success' | 'warning' | 'error'; text: string } | null>(null);
 
@@ -137,6 +138,7 @@ function OptionsApp(): React.JSX.Element {
     if (res.ok && res.snapshot) {
       setSnapshot(res.snapshot);
       setClientIdDraft(res.snapshot.state.customClientId);
+      setClientSecretDraft(res.snapshot.state.customClientSecret);
 
       const hasOAuth =
         res.snapshot.hasManifestOAuth || res.snapshot.state.customClientId.trim().length > 0;
@@ -149,6 +151,7 @@ function OptionsApp(): React.JSX.Element {
         if (refreshed.ok && refreshed.snapshot) {
           setSnapshot(refreshed.snapshot);
           setClientIdDraft(refreshed.snapshot.state.customClientId);
+          setClientSecretDraft(refreshed.snapshot.state.customClientSecret);
         }
       }
     } else if (res.error) {
@@ -183,6 +186,7 @@ function OptionsApp(): React.JSX.Element {
       if (res.snapshot) {
         setSnapshot(res.snapshot);
         setClientIdDraft(res.snapshot.state.customClientId);
+        setClientSecretDraft(res.snapshot.state.customClientSecret);
       }
       if (res.ok) {
         const text = res.message ?? fallbackSuccess;
@@ -490,15 +494,43 @@ function OptionsApp(): React.JSX.Element {
                       void runAction(
                         {
                           type: 'KUBEDECK_SYNC_UPDATE_CONFIG',
-                          patch: { customClientId: clientIdDraft },
+                          patch: {
+                            customClientId: clientIdDraft,
+                            customClientSecret: clientSecretDraft,
+                          },
                         },
-                        'クライアント ID を保存しました。',
+                        'OAuth 2.0 接続設定を保存しました。',
                       );
                     }}
                   >
                     保存
                   </button>
                 </div>
+              </div>
+
+              <div className="field-group">
+                <label className="field-label" htmlFor="kubedeck-client-secret">
+                  OAuth 2.0 クライアント シークレット（再起動後の自動再接続に推奨）
+                </label>
+                <div className="input-row">
+                  <input
+                    id="kubedeck-client-secret"
+                    type="password"
+                    className="text-input"
+                    placeholder="GOCSPX-xxxxxxxxxxxxxxxxxxxx"
+                    value={clientSecretDraft}
+                    disabled={busy}
+                    autoComplete="off"
+                    onChange={(e) => setClientSecretDraft(e.target.value)}
+                  />
+                </div>
+                <p className="card-description">
+                  {snapshot.hasRefreshToken
+                    ? '自動再接続（リフレッシュトークン）: 有効'
+                    : state.customClientSecret.trim().length > 0
+                      ? '自動再接続（リフレッシュトークン）: 未取得（「今すぐ同期」を実行すると有効になります）'
+                      : '自動再接続（リフレッシュトークン）: 未設定（クライアント シークレットを入力するとブラウザ再起動後も接続が維持されます）'}
+                </p>
               </div>
 
               <div className="field-group">
@@ -526,7 +558,7 @@ function OptionsApp(): React.JSX.Element {
                 <li>Google Cloud Console で <strong>Google Drive API</strong> を有効にします。</li>
                 <li>OAuth 同意画面でスコープ <code>{DRIVE_SYNC_SCOPE}</code> を追加します。</li>
                 <li>「ウェブアプリケーション」の OAuth クライアント ID を作成し、上のリダイレクト URI を登録します。</li>
-                <li>発行されたクライアント ID を貼り付けて「保存」を押し、「Google Drive 同期を有効にする」をオンにします。</li>
+                <li>発行されたクライアント ID とクライアント シークレットを貼り付けて「保存」を押し、「Google Drive 同期を有効にする」をオンにして「今すぐ同期」を実行します（リフレッシュトークンが保存され、再起動後も自動で再接続されます）。</li>
               </ol>
             </>
           )}

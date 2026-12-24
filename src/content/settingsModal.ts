@@ -59,6 +59,8 @@ let tagSortBy: TagSortBy = 'count';
 let tagNotice: string | null = null;
 let tagVisibleLimit = 100;
 const expandedTagVideos = new Set<string>();
+// 動画タイトル一覧を開いているタグ行（キー: 小文字タグ名）
+const openTagRows = new Set<string>();
 
 /**
  * 再生リスト一覧を取得して一般設定タブのドロップダウンへ反映する
@@ -1117,107 +1119,163 @@ function buildUnifiedTagListCard(): HTMLElement {
     );
   } else {
     const visibleItems = list.slice(0, tagVisibleLimit);
-    for (const entry of visibleItems) {
-      const row = el('div', `ytc-modal-tag-row${entry.pinned ? ' is-pinned' : ''}`);
+    const INITIAL_VIDEO_LIMIT = 10;
+    const TAG_GRID_COLS = 3;
 
-      const rowHead = el('div', 'ytc-modal-tag-row-head');
-      const mainGroup = el('div', 'ytc-modal-tag-row-main');
+    // 3件（1行）ごとに描画し、展開中のタグの動画パネルはその行の直下に全幅表示してタグ位置を固定する
+    for (let i = 0; i < visibleItems.length; i += TAG_GRID_COLS) {
+      const rowEntries = visibleItems.slice(i, i + TAG_GRID_COLS);
 
-      const pinBtn = el('button', 'ytc-modal-tag-chip-btn', entry.pinned ? '★' : '☆');
-      pinBtn.type = 'button';
-      pinBtn.title = entry.pinned ? 'ピン留め解除' : 'ピン留め（上限超過時も削除対象外）';
-      pinBtn.addEventListener('click', () => {
-        const nextList = rawList.map((e) =>
-          e.tag === entry.tag ? { ...e, pinned: !e.pinned } : e,
-        );
-        latestUpdateCallback?.({
-          tagCollection: {
-            ...tc,
-            tags: nextList,
-          },
-        });
-      });
-
-      const labelBtn = el('button', 'ytc-modal-tag-chip-label', entry.tag);
-      labelBtn.type = 'button';
-      labelBtn.title = `クリックしてコピー（出現 ${entry.count} 回）`;
-      labelBtn.addEventListener('click', () => {
-        copyTagsToClipboard(entry.tag, `「${entry.tag}」`);
-      });
-
-      const countSpan = el('span', 'ytc-modal-tag-chip-count', `${entry.count}回`);
-      mainGroup.append(pinBtn, labelBtn, countSpan);
-
-      const actionGroup = el('div', 'ytc-modal-tag-row-actions');
-      const searchLink = document.createElement('a');
-      searchLink.className = 'ytc-modal-tag-chip-btn';
-      searchLink.textContent = '⌕';
-      searchLink.title = 'YouTube で検索';
-      searchLink.href = `/results?search_query=${encodeURIComponent(entry.tag)}`;
-      searchLink.addEventListener('click', () => closeSettingsModal());
-
-      const delBtn = el('button', 'ytc-modal-tag-chip-btn is-danger', '×');
-      delBtn.type = 'button';
-      delBtn.title = 'このタグを削除';
-      delBtn.addEventListener('click', () => {
-        const nextTags = rawList.filter((e) => e.tag !== entry.tag);
-        const nextVideos = pruneUnusedTagVideos(nextTags, tc.videos);
-        expandedTagVideos.delete(entry.tag.toLowerCase());
-        latestUpdateCallback?.({
-          tagCollection: {
-            ...tc,
-            tags: nextTags,
-            videos: nextVideos,
-          },
-        });
-      });
-      actionGroup.append(searchLink, delBtn);
-
-      rowHead.append(mainGroup, actionGroup);
-      row.appendChild(rowHead);
-
-      // 使用動画リンク一覧
-      const videosWrap = el('div', 'ytc-modal-tag-videos');
-      const videoIds = Array.isArray(entry.videoIds) ? entry.videoIds : [];
-      if (videoIds.length === 0) {
-        videosWrap.appendChild(el('span', 'ytc-modal-tag-video-empty', '使用動画の記録なし'));
-      } else {
+      for (const entry of rowEntries) {
         const expandKey = entry.tag.toLowerCase();
-        const isExpanded = expandedTagVideos.has(expandKey);
-        const shownIds = isExpanded ? videoIds : videoIds.slice(0, 3);
+        const isOpen = openTagRows.has(expandKey);
+        const toggleOpen = (): void => {
+          if (openTagRows.has(expandKey)) {
+            openTagRows.delete(expandKey);
+          } else {
+            openTagRows.add(expandKey);
+          }
+          renderModalContent();
+        };
 
-        for (const vid of shownIds) {
-          const title = tc.videos[vid]?.title || vid;
-          const link = document.createElement('a');
-          link.className = 'ytc-modal-tag-video-link';
-          link.href = `/watch?v=${encodeURIComponent(vid)}`;
-          link.textContent = title;
-          link.title = title;
-          link.addEventListener('click', () => closeSettingsModal());
-          videosWrap.appendChild(link);
-        }
+        const row = el(
+          'div',
+          `ytc-modal-tag-row${entry.pinned ? ' is-pinned' : ''}${isOpen ? ' is-open' : ''}`,
+        );
 
-        if (videoIds.length > 3) {
-          const moreBtn = el(
-            'button',
-            'ytc-modal-tag-video-more',
-            isExpanded ? '折りたたむ' : `他 ${videoIds.length - 3} 件の動画を表示`,
+        const rowHead = el('div', 'ytc-modal-tag-row-head');
+        rowHead.addEventListener('click', toggleOpen);
+        const mainGroup = el('div', 'ytc-modal-tag-row-main');
+
+        const toggleIcon = el('span', 'ytc-modal-tag-toggle-icon', isOpen ? '▾' : '▸');
+
+        const labelBtn = el('button', 'ytc-modal-tag-chip-label', entry.tag);
+        labelBtn.type = 'button';
+        labelBtn.title = `${entry.tag}（${isOpen ? 'クリックで閉じる' : 'クリックで動画を表示'}）`;
+
+        const countSpan = el('span', 'ytc-modal-tag-chip-count', `${entry.count}`);
+        countSpan.title = `出現 ${entry.count} 回`;
+        mainGroup.append(toggleIcon, labelBtn, countSpan);
+
+        const actionGroup = el('div', 'ytc-modal-tag-row-actions');
+        const pinBtn = el(
+          'button',
+          `ytc-modal-tag-chip-btn ytc-modal-tag-pin-btn${entry.pinned ? ' is-pinned' : ''}`,
+          '📌',
+        );
+        pinBtn.type = 'button';
+        pinBtn.title = entry.pinned
+          ? 'ピン留め（取り置き）を解除'
+          : 'ピン留め（取り置き・上限超過時も削除対象外）';
+        pinBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const nextList = rawList.map((item) =>
+            item.tag === entry.tag ? { ...item, pinned: !item.pinned } : item,
           );
-          moreBtn.type = 'button';
-          moreBtn.addEventListener('click', () => {
-            if (expandedTagVideos.has(expandKey)) {
-              expandedTagVideos.delete(expandKey);
-            } else {
-              expandedTagVideos.add(expandKey);
-            }
-            renderModalContent();
+          latestUpdateCallback?.({
+            tagCollection: {
+              ...tc,
+              tags: nextList,
+            },
           });
-          videosWrap.appendChild(moreBtn);
-        }
+        });
+
+        const searchLink = document.createElement('a');
+        searchLink.className = 'ytc-modal-tag-chip-btn';
+        searchLink.textContent = '⌕';
+        searchLink.title = 'YouTube で検索';
+        searchLink.href = `/results?search_query=${encodeURIComponent(entry.tag)}`;
+        searchLink.addEventListener('click', (e) => {
+          e.stopPropagation();
+          closeSettingsModal();
+        });
+
+        const delBtn = el('button', 'ytc-modal-tag-chip-btn is-danger', '×');
+        delBtn.type = 'button';
+        delBtn.title = 'このタグを削除';
+        delBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const nextTags = rawList.filter((item) => item.tag !== entry.tag);
+          const nextVideos = pruneUnusedTagVideos(nextTags, tc.videos);
+          expandedTagVideos.delete(expandKey);
+          openTagRows.delete(expandKey);
+          latestUpdateCallback?.({
+            tagCollection: {
+              ...tc,
+              tags: nextTags,
+              videos: nextVideos,
+            },
+          });
+        });
+        actionGroup.append(pinBtn, searchLink, delBtn);
+
+        rowHead.append(mainGroup, actionGroup);
+        row.appendChild(rowHead);
+        listWrap.appendChild(row);
       }
 
-      row.appendChild(videosWrap);
-      listWrap.appendChild(row);
+      // この行で展開中のタグの動画タイトル一覧を行の下に全幅パネルとして差し込む
+      for (const entry of rowEntries) {
+        const expandKey = entry.tag.toLowerCase();
+        if (!openTagRows.has(expandKey)) continue;
+
+        const videoIds = Array.isArray(entry.videoIds) ? entry.videoIds : [];
+        const panel = el('div', 'ytc-modal-tag-videos-panel');
+
+        const panelHead = el('div', 'ytc-modal-tag-videos-panel-head');
+        panelHead.appendChild(el('span', '', `${entry.tag}（${videoIds.length}件）`));
+        const panelCloseBtn = el('button', 'ytc-modal-tag-chip-btn', '×');
+        panelCloseBtn.type = 'button';
+        panelCloseBtn.title = '動画タイトル一覧を閉じる';
+        panelCloseBtn.addEventListener('click', () => {
+          openTagRows.delete(expandKey);
+          renderModalContent();
+        });
+        panelHead.appendChild(panelCloseBtn);
+        panel.appendChild(panelHead);
+
+        const videosWrap = el('div', 'ytc-modal-tag-videos');
+        if (videoIds.length === 0) {
+          videosWrap.appendChild(el('span', 'ytc-modal-tag-video-empty', '使用動画の記録なし'));
+        } else {
+          const isExpanded = expandedTagVideos.has(expandKey);
+          const shownIds = isExpanded ? videoIds : videoIds.slice(0, INITIAL_VIDEO_LIMIT);
+
+          for (const vid of shownIds) {
+            const title = tc.videos[vid]?.title || vid;
+            const link = document.createElement('a');
+            link.className = 'ytc-modal-tag-video-link';
+            link.href = `/watch?v=${encodeURIComponent(vid)}`;
+            link.textContent = title;
+            link.title = title;
+            link.addEventListener('click', () => closeSettingsModal());
+            videosWrap.appendChild(link);
+          }
+
+          if (videoIds.length > INITIAL_VIDEO_LIMIT) {
+            const moreBtn = el(
+              'button',
+              'ytc-modal-tag-video-more',
+              isExpanded
+                ? '折りたたむ'
+                : `他 ${videoIds.length - INITIAL_VIDEO_LIMIT} 件の動画を表示`,
+            );
+            moreBtn.type = 'button';
+            moreBtn.addEventListener('click', () => {
+              if (expandedTagVideos.has(expandKey)) {
+                expandedTagVideos.delete(expandKey);
+              } else {
+                expandedTagVideos.add(expandKey);
+              }
+              renderModalContent();
+            });
+            videosWrap.appendChild(moreBtn);
+          }
+        }
+
+        panel.appendChild(videosWrap);
+        listWrap.appendChild(panel);
+      }
     }
 
     if (list.length > tagVisibleLimit) {
@@ -1252,20 +1310,12 @@ function buildTagsTab(): HTMLElement {
     container.appendChild(banner);
   }
 
-  // 自動取得・保存上限・検索・並び替えバー
-  const controlCard = el('section', 'ytc-modal-card');
-  const autoRow = el('label', 'ytc-modal-toggle-row');
-  autoRow.style.borderTop = 'none';
-  autoRow.style.paddingTop = '0';
-  const autoInfo = el('div', 'ytc-modal-setting-info');
-  autoInfo.append(
-    el('div', 'ytc-modal-setting-label', '動画再生時にタグを自動取得する'),
-    el(
-      'div',
-      'ytc-modal-setting-help',
-      '動画ページを開くと、概要欄のハッシュタグと裏側のバックタグをまとめて自動蓄積し、使用動画と紐づけます（Google Drive 同期対象）。',
-    ),
-  );
+  // 自動取得・保存上限・検索・並び替えバー（コンパクト2行構成）
+  const controlCard = el('section', 'ytc-modal-card ytc-modal-tag-control-card');
+  const controlRow = el('div', 'ytc-modal-tag-control-row');
+
+  const autoLabel = el('label', 'ytc-modal-tag-auto-toggle');
+  autoLabel.title = '動画再生時にハッシュタグ・バックタグを自動収集（Google Drive 同期対象）';
   const autoCheck = document.createElement('input');
   autoCheck.type = 'checkbox';
   autoCheck.className = 'ytc-modal-checkbox';
@@ -1278,23 +1328,12 @@ function buildTagsTab(): HTMLElement {
       },
     });
   });
-  autoRow.append(autoInfo, autoCheck);
-  controlCard.appendChild(autoRow);
+  autoLabel.append(autoCheck, el('span', '', 'タグ自動取得'));
 
-  // 保存上限セレクト（1,000〜5,000件）
-  const limitRow = el('div', 'ytc-modal-toggle-row');
-  const limitInfo = el('div', 'ytc-modal-setting-info');
-  limitInfo.append(
-    el('div', 'ytc-modal-setting-label', 'タグの保存上限（超過時は古いものから削除）'),
-    el(
-      'div',
-      'ytc-modal-setting-help',
-      'ピン留め済みのタグを優先して保持し、上限を超えた場合は最終取得日時が古いタグから自動削除します。',
-    ),
-  );
+  const limitWrap = el('label', 'ytc-modal-tag-limit-wrap');
+  limitWrap.title = 'ピン留め優先で保持し、上限超過時は古いタグから自動削除';
   const limitSelect = document.createElement('select');
-  limitSelect.className = 'ytc-modal-input';
-  limitSelect.style.flex = '0 0 130px';
+  limitSelect.className = 'ytc-modal-input ytc-modal-tag-compact-input';
   for (const limit of TAG_COLLECTION_MAX_LIMITS) {
     const opt = document.createElement('option');
     opt.value = String(limit);
@@ -1315,15 +1354,16 @@ function buildTagsTab(): HTMLElement {
       },
     });
   });
-  limitRow.append(limitInfo, limitSelect);
-  controlCard.appendChild(limitRow);
+  limitWrap.append(el('span', '', '保存上限'), limitSelect);
 
-  const filterRow = el('div', 'ytc-modal-input-row');
-  filterRow.style.marginTop = '10px';
+  controlRow.append(autoLabel, limitWrap);
+  controlCard.appendChild(controlRow);
+
+  const filterRow = el('div', 'ytc-modal-input-row ytc-modal-tag-filter-row');
   const searchInput = document.createElement('input');
   searchInput.id = 'ytc-modal-tag-search-input';
   searchInput.type = 'search';
-  searchInput.className = 'ytc-modal-input';
+  searchInput.className = 'ytc-modal-input ytc-modal-tag-compact-input';
   searchInput.placeholder = 'タグ・動画タイトルを検索...';
   searchInput.value = tagSearchQuery;
   searchInput.addEventListener('input', () => {
@@ -1333,8 +1373,8 @@ function buildTagsTab(): HTMLElement {
   });
 
   const sortSelect = document.createElement('select');
-  sortSelect.className = 'ytc-modal-input';
-  sortSelect.style.flex = '0 0 150px';
+  sortSelect.className = 'ytc-modal-input ytc-modal-tag-compact-input';
+  sortSelect.style.flex = '0 0 120px';
   const sorts: ReadonlyArray<{ value: TagSortBy; label: string }> = [
     { value: 'count', label: '出現回数順' },
     { value: 'recent', label: '新着順' },
@@ -1650,6 +1690,8 @@ function renderModalContent(): void {
   }
 
   const prevScrollTop = body.scrollTop;
+  const prevTagListScrollTop =
+    body.querySelector<HTMLElement>('.ytc-modal-tag-list')?.scrollTop ?? 0;
   body.innerHTML = '';
   if (activeTab === 'general') {
     body.appendChild(buildGeneralTab());
@@ -1663,6 +1705,10 @@ function renderModalContent(): void {
     body.appendChild(buildTestTab());
   }
   body.scrollTop = prevScrollTop;
+  const nextTagList = body.querySelector<HTMLElement>('.ytc-modal-tag-list');
+  if (nextTagList) {
+    nextTagList.scrollTop = prevTagListScrollTop;
+  }
 }
 
 /**

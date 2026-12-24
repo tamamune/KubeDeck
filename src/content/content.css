@@ -4313,6 +4313,11 @@ html[dark] .ytc-modal-tag-chip {
   font-weight: 500;
   cursor: pointer;
   padding: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
 }
 
 .ytc-modal-tag-chip-label:hover {
@@ -4326,6 +4331,7 @@ html[dark] .ytc-modal-tag-chip {
   padding: 0 4px;
   border-radius: 999px;
   background: rgba(128, 128, 128, 0.15);
+  flex-shrink: 0;
 }
 
 html[dark] .ytc-modal-tag-chip-count {
@@ -4338,7 +4344,7 @@ html[dark] .ytc-modal-tag-chip-count {
   background: transparent;
   color: inherit;
   opacity: 0.7;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1;
   padding: 0 2px;
   cursor: pointer;
@@ -4353,22 +4359,106 @@ html[dark] .ytc-modal-tag-chip-count {
   color: #ef4444;
 }
 
-.ytc-modal-tag-list {
+.ytc-modal-tag-pin-btn {
+  filter: grayscale(1);
+  opacity: 0.35;
+  font-size: 11px;
+}
+
+.ytc-modal-tag-pin-btn:hover {
+  opacity: 0.9;
+}
+
+.ytc-modal-tag-pin-btn.is-pinned {
+  filter: none;
+  opacity: 1;
+}
+
+.ytc-modal-tag-control-card {
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 420px;
+}
+
+.ytc-modal-tag-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ytc-modal-tag-auto-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ytc-modal-tag-limit-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #6b7280;
+}
+
+html[dark] .ytc-modal-tag-limit-wrap {
+  color: #98a2b3;
+}
+
+.ytc-modal-tag-limit-wrap select {
+  width: 96px;
+  flex: 0 0 96px;
+}
+
+.ytc-modal-tag-filter-row {
+  margin-top: 0;
+  gap: 6px;
+}
+
+.ytc-modal-tag-compact-input {
+  padding: 5px 8px;
+  font-size: 12px;
+  min-height: 30px;
+}
+
+.ytc-modal-tag-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  align-items: start;
+  max-height: 480px;
   overflow-y: auto;
+}
+
+.ytc-modal-tag-list > .ytc-modal-card-desc {
+  grid-column: 1 / -1;
 }
 
 .ytc-modal-tag-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: 8px;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 7px;
+  border-radius: 6px;
   border: 1px solid #d1d5db;
   background: #ffffff;
+}
+
+.ytc-modal-tag-row.is-open {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.08);
+}
+
+html[dark] .ytc-modal-tag-row.is-open {
+  border-color: #60a5fa;
+  background: rgba(59, 130, 246, 0.14);
 }
 
 html[dark] .ytc-modal-tag-row {
@@ -4385,28 +4475,75 @@ html[dark] .ytc-modal-tag-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ytc-modal-tag-toggle-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 9px;
+  flex-shrink: 0;
+  font-size: 10px;
+  color: #6b7280;
+}
+
+html[dark] .ytc-modal-tag-toggle-icon {
+  color: #98a2b3;
 }
 
 .ytc-modal-tag-row-main {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
+  flex: 1;
 }
 
 .ytc-modal-tag-row-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   flex-shrink: 0;
+}
+
+.ytc-modal-tag-videos-panel {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  background: rgba(59, 130, 246, 0.04);
+}
+
+html[dark] .ytc-modal-tag-videos-panel {
+  border-color: rgba(96, 165, 250, 0.4);
+  background: rgba(20, 24, 36, 0.9);
+}
+
+.ytc-modal-tag-videos-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #374151;
+}
+
+html[dark] .ytc-modal-tag-videos-panel-head {
+  color: #cbd5e1;
 }
 
 .ytc-modal-tag-videos {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding-left: 18px;
+  padding-left: 12px;
   border-left: 2px solid rgba(128, 128, 128, 0.25);
 }
 
@@ -4457,6 +4594,7 @@ html[dark] .ytc-modal-tag-video-more {
 }
 
 .ytc-modal-tag-load-more {
+  grid-column: 1 / -1;
   width: 100%;
   justify-content: center;
 }

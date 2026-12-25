@@ -27,6 +27,29 @@ let updateSettingsRef: ((patch: Partial<ExtensionSettings>) => void) | null = nu
 let overlayEl: HTMLElement | null = null;
 let listEl: HTMLElement | null = null;
 let itemsEl: HTMLElement | null = null;
+let customRenderContainer: HTMLElement | null = null;
+
+/**
+ * コメント描画先コンテナを動的に差し替える（Document PiP 起動／終了時に使用）
+ * null を渡すと元の通常プレイヤー（#movie_player）へ戻す
+ */
+export function setFloatCommentsRenderContainer(container: HTMLElement | null): void {
+  customRenderContainer = container;
+  const host = container ?? getMoviePlayer();
+  if (!host || !overlayEl) return;
+  try {
+    if (!host.contains(overlayEl)) {
+      const node =
+        overlayEl.ownerDocument !== host.ownerDocument
+          ? host.ownerDocument.adoptNode(overlayEl)
+          : overlayEl;
+      host.appendChild(node);
+    }
+    applyOverlayStyle();
+  } catch {
+    // ウィンドウ破棄中などは無視
+  }
+}
 let commentItems: FloatCommentItem[] = [];
 let apiCommentItems: FloatCommentItem[] = [];
 let fetchedApiVideoId = '';
@@ -268,10 +291,10 @@ function bindDragEvents(el: HTMLElement): void {
  * オーバーレイ DOM を確保する
  */
 function ensureOverlay(): HTMLElement | null {
-  const player = getMoviePlayer();
-  if (!player) return null;
+  const host = customRenderContainer ?? getMoviePlayer();
+  if (!host) return null;
 
-  if (overlayEl && overlayEl.isConnected && player.contains(overlayEl)) {
+  if (overlayEl && overlayEl.isConnected && host.contains(overlayEl)) {
     return overlayEl;
   }
 
@@ -319,7 +342,7 @@ function ensureOverlay(): HTMLElement | null {
   list.append(topSpacer, items, bottomSpacer);
   wrapper.appendChild(list);
 
-  player.appendChild(wrapper);
+  host.appendChild(wrapper);
   overlayEl = wrapper;
   listEl = list;
   itemsEl = items;

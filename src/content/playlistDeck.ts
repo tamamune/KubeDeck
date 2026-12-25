@@ -1,4 +1,13 @@
-import { ExtensionSettings } from '../shared/types';
+import { loadResumeWatchList } from '../shared/storage';
+import { ExtensionSettings, ResumeWatchEntry } from '../shared/types';
+import {
+  clearActiveDigestQueue,
+  getActiveDigestQueueSync,
+  removeDigestQueueItem,
+  runDigestQueuePreset,
+} from './digestQueue';
+import { renderResumeWatchCards } from './resumeWatchView';
+import { openRandomPlayModal } from './randomPlayModal';
 import {
   fetchPlaylistVideos,
   fetchUserPlaylists,
@@ -869,9 +878,125 @@ function renderDeck(): void {
     void loadPlaylists(true);
   });
 
-  actions.append(expandAllBtn, collapseAllBtn, refreshBtn);
+  const randomDigestBtn = document.createElement('button');
+  randomDigestBtn.type = 'button';
+  randomDigestBtn.className = 'ytc-deck-btn';
+  randomDigestBtn.textContent = 'おまかせ・消化キュー';
+  randomDigestBtn.addEventListener('click', () => {
+    if (latestSettings && latestUpdateCallback) {
+      openRandomPlayModal(latestSettings, latestUpdateCallback, { initialMode: 'digest' });
+    }
+  });
+
+  actions.append(randomDigestBtn, expandAllBtn, collapseAllBtn, refreshBtn);
   header.appendChild(actions);
   page.appendChild(header);
+
+  // 視聴中（続きから再生）セクション（項目がある時のみ表示）
+  const resumeHost = document.createElement('section');
+  resumeHost.className = 'ytc-dq-card ytc-resume-deck-section';
+  resumeHost.style.display = 'none';
+  page.appendChild(resumeHost);
+  const paintResumeSection = (entries: ResumeWatchEntry[]) => {
+    if (entries.length === 0) {
+      resumeHost.style.display = 'none';
+      resumeHost.innerHTML = '';
+      return;
+    }
+    resumeHost.style.display = '';
+    resumeHost.innerHTML = '';
+    const rHead = document.createElement('div');
+    rHead.className = 'ytc-dq-card-head';
+    const rTitle = document.createElement('span');
+    rTitle.className = 'ytc-dq-card-title';
+    rTitle.textContent = `視聴中（続きから再生・${entries.length} 件）`;
+    rHead.appendChild(rTitle);
+    const rBody = document.createElement('div');
+    resumeHost.append(rHead, rBody);
+    renderResumeWatchCards(rBody, entries, paintResumeSection);
+  };
+  void loadResumeWatchList().then(paintResumeSection);
+
+  // 消化キュープリセットボタンバー
+  if (settings && settings.digestQueuePresets.length > 0) {
+    const presetBar = document.createElement('div');
+    presetBar.className = 'ytc-dq-preset-bar';
+    const label = document.createElement('span');
+    label.className = 'ytc-dq-preset-label';
+    label.textContent = '消化キュー:';
+    presetBar.appendChild(label);
+    for (const preset of settings.digestQueuePresets) {
+      const pBtn = document.createElement('button');
+      pBtn.type = 'button';
+      pBtn.className = 'ytc-dq-preset-btn';
+      pBtn.textContent = `▶ ${preset.name}`;
+      pBtn.addEventListener('click', () => {
+        if (latestSettings) {
+          void runDigestQueuePreset(preset, latestSettings);
+        }
+      });
+      presetBar.appendChild(pBtn);
+    }
+    page.appendChild(presetBar);
+  }
+
+  // アクティブな一時消化キュー（仮プレイリスト）表示
+  const activeQueue = getActiveDigestQueueSync();
+  if (activeQueue && activeQueue.items.length > 0) {
+    const qCard = document.createElement('section');
+    qCard.className = 'ytc-dq-card';
+
+    const qHead = document.createElement('div');
+    qHead.className = 'ytc-dq-card-head';
+    const doneCount = activeQueue.items.filter((i) => i.completed).length;
+    const qTitle = document.createElement('span');
+    qTitle.className = 'ytc-dq-card-title';
+    qTitle.textContent = `${activeQueue.title}（${doneCount} / ${activeQueue.items.length} 完了）`;
+
+    const qClear = document.createElement('button');
+    qClear.type = 'button';
+    qClear.className = 'ytc-deck-btn';
+    qClear.textContent = 'キューをクリア';
+    qClear.addEventListener('click', () => {
+      void clearActiveDigestQueue().then(() => renderDeck());
+    });
+    qHead.append(qTitle, qClear);
+    qCard.appendChild(qHead);
+
+    const qList = document.createElement('div');
+    qList.className = 'ytc-dq-list';
+    for (const item of activeQueue.items) {
+      const row = document.createElement('div');
+      row.className = `ytc-dq-item${item.completed ? ' is-completed' : ''}`;
+
+      const check = document.createElement('span');
+      check.className = 'ytc-dq-check';
+      check.textContent = item.completed ? '✓' : '○';
+
+      const link = document.createElement('a');
+      link.className = 'ytc-dq-link';
+      link.href = `/watch?v=${encodeURIComponent(item.videoId)}&ytc_queue=1`;
+      link.textContent = item.title;
+
+      const meta = document.createElement('span');
+      meta.className = 'ytc-dq-meta';
+      meta.textContent = `${item.channelName}${item.durationText ? ` ・ ${item.durationText}` : ''}`;
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'ytc-dq-del';
+      delBtn.textContent = '×';
+      delBtn.title = 'キューから削除';
+      delBtn.addEventListener('click', () => {
+        void removeDigestQueueItem(item.videoId).then(() => renderDeck());
+      });
+
+      row.append(check, link, meta, delBtn);
+      qList.appendChild(row);
+    }
+    qCard.appendChild(qList);
+    page.appendChild(qCard);
+  }
 
   // 読み込み中 / エラー / 空状態
   if (playlistsLoading && !playlistsCache) {

@@ -1,16 +1,31 @@
 import { ExtensionSettings } from '../../shared/types';
+import { resetAudioEnhancer } from './audioEnhancer';
 import { resetCustomEndscreen, updateCustomEndscreen } from './customEndscreen';
+import { resetDocumentPip, updateDocumentPip } from './documentPip';
 import { resetFloatComments, updateFloatComments } from './floatComments';
 import { resetMiniPlayer, updateMiniPlayer } from './miniPlayer';
 import {
+  resetPlayerProfileManager,
+  updatePlayerProfileManager,
+} from './playerProfileManager';
+import {
   resetPlayerSettingsPanel,
+  refreshPlayerSettingsPanel,
   updatePlayerSettingsPanel,
 } from './playerSettingsPanel';
+import {
+  resetResumeWatchManager,
+  updateResumeWatchManager,
+} from './resumeWatchManager';
 import { resetSponsorBlock, updateSponsorBlock } from './sponsorBlock';
 import { resetSubtitleAuto, updateSubtitleAuto } from './subtitleAuto';
 import { resetTimestamps, updateTimestamps } from './timestamps';
 import { getCurrentWatchVideoId } from './types';
 import { updateWatchReminders } from './watchReminders';
+import {
+  resetWatchStatsTracker,
+  updateWatchStatsTracker,
+} from './watchStatsTracker';
 
 let activeVideoId = '';
 
@@ -33,6 +48,11 @@ export function applyPlayerFeatures(
       resetCustomEndscreen();
       resetSponsorBlock();
       resetMiniPlayer();
+      resetDocumentPip();
+      resetPlayerProfileManager();
+      resetAudioEnhancer();
+      resetWatchStatsTracker();
+      resetResumeWatchManager();
       resetPlayerSettingsPanel();
     }
     document.documentElement.dataset.ytcCustomEndscreen = 'false';
@@ -40,12 +60,18 @@ export function applyPlayerFeatures(
   }
 
   activeVideoId = videoId;
+  updatePlayerProfileManager(videoId, settings, () => {
+    refreshPlayerSettingsPanel();
+  });
   updateTimestamps(videoId, settings.player);
   updateFloatComments(videoId, settings.player, updateSettings);
   updateSubtitleAuto(videoId, settings.player);
   updateCustomEndscreen(videoId, settings);
   updateSponsorBlock(videoId, settings.player);
   updateMiniPlayer(videoId, settings.player);
+  updateDocumentPip(videoId, settings, updateSettings);
+  updateWatchStatsTracker(videoId);
+  updateResumeWatchManager(videoId, settings);
   updatePlayerSettingsPanel(videoId, settings, updateSettings);
 }
 
@@ -59,6 +85,11 @@ export function onPlayerNavigateStart(): void {
   resetCustomEndscreen();
   resetSponsorBlock();
   resetMiniPlayer();
+  resetDocumentPip();
+  resetPlayerProfileManager();
+  resetAudioEnhancer();
+  resetWatchStatsTracker();
+  resetResumeWatchManager();
   resetPlayerSettingsPanel();
 }
 

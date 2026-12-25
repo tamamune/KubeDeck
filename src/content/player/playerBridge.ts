@@ -58,7 +58,7 @@ function waitForMainBridgeReady(maxWaitMs = 3000): Promise<boolean> {
 function callMainBridge<T>(
   action: PlayerBridgeAction,
   timeoutMs = 1500,
-  extra?: Partial<Pick<PlayerBridgeRequest, 'videoId'>>,
+  extra?: Partial<Pick<PlayerBridgeRequest, 'videoId' | 'quality' | 'languageCode' | 'autoTranslate'>>,
 ): Promise<T | null> {
   return waitForMainBridgeReady().then((ready) => {
     if (!ready) return null;
@@ -117,6 +117,22 @@ export function setSubtitlesJapaneseInMain(): Promise<PlayerCaptionState | null>
 
 export function toggleSubtitlesInMain(): Promise<PlayerCaptionState | null> {
   return callMainBridge<PlayerCaptionState>('toggleSubtitles');
+}
+
+export function setSubtitlesLanguageInMain(
+  languageCode: string,
+  autoTranslate: boolean,
+): Promise<PlayerCaptionState | null> {
+  return callMainBridge<PlayerCaptionState>('setSubtitlesLanguage', 1500, {
+    languageCode,
+    autoTranslate,
+  });
+}
+
+export function setPlaybackQualityInMain(
+  quality: string,
+): Promise<{ appliedQuality: string } | null> {
+  return callMainBridge<{ appliedQuality: string }>('setPlaybackQuality', 1500, { quality });
 }
 
 export function fetchCommentsFromMain(videoId: string): Promise<PlayerCommentItem[]> {

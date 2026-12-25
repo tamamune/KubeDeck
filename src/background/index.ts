@@ -2,6 +2,12 @@ import { DEFAULT_SETTINGS } from '../shared/types';
 import { PENDING_RELOAD_TAB_KEY, SETTINGS_STORAGE_KEY } from '../shared/storage';
 import { SyncMessageRequest, SyncMessageResponse } from '../shared/syncTypes';
 import {
+  AiSuggestFolderInput,
+  requestAiEndpointPermission,
+  suggestChannelFolder,
+  testAiConnection,
+} from './aiSuggestService';
+import {
   getSyncStatusSnapshot,
   initializeDriveSync,
   pullFromDrive,
@@ -203,6 +209,91 @@ async function fetchSponsorBlockSegments(
   }
 }
 
+const LIVE_REMINDERS_STORAGE_KEY = 'ytc_live_reminders';
+const LIVE_REMINDER_ALARM_PREFIX = 'kubedeck_live_reminder_';
+
+interface StoredLiveReminder {
+  videoId: string;
+  title: string;
+  channelName: string;
+  thumbnailUrl: string;
+  watchUrl: string;
+  scheduledStartTimeMs: number;
+}
+
+/**
+ * ライブ開始5分前アラームを登録する
+ */
+async function setLiveReminderAlarm(item: StoredLiveReminder): Promise<{ ok: boolean }> {
+  if (!item?.videoId || !Number.isFinite(item.scheduledStartTimeMs)) {
+    return { ok: false };
+  }
+  const alarmName = `${LIVE_REMINDER_ALARM_PREFIX}${item.videoId}`;
+  const triggerAt = Math.max(Date.now() + 1000, item.scheduledStartTimeMs - 5 * 60 * 1000);
+  const data = await chrome.storage.local.get(LIVE_REMINDERS_STORAGE_KEY);
+  const map =
+    data[LIVE_REMINDERS_STORAGE_KEY] && typeof data[LIVE_REMINDERS_STORAGE_KEY] === 'object'
+      ? ({ ...(data[LIVE_REMINDERS_STORAGE_KEY] as Record<string, StoredLiveReminder>) })
+      : {};
+  map[item.videoId] = item;
+  await chrome.storage.local.set({ [LIVE_REMINDERS_STORAGE_KEY]: map });
+  await chrome.alarms.create(alarmName, { when: triggerAt });
+  return { ok: true };
+}
+
+/**
+ * ライブ開始5分前アラームを解除する
+ */
+async function removeLiveReminderAlarm(videoId: string): Promise<{ ok: boolean }> {
+  if (!videoId) return { ok: false };
+  const alarmName = `${LIVE_REMINDER_ALARM_PREFIX}${videoId}`;
+  await chrome.alarms.clear(alarmName);
+  const data = await chrome.storage.local.get(LIVE_REMINDERS_STORAGE_KEY);
+  if (data[LIVE_REMINDERS_STORAGE_KEY] && typeof data[LIVE_REMINDERS_STORAGE_KEY] === 'object') {
+    const map = { ...(data[LIVE_REMINDERS_STORAGE_KEY] as Record<string, StoredLiveReminder>) };
+    delete map[videoId];
+    await chrome.storage.local.set({ [LIVE_REMINDERS_STORAGE_KEY]: map });
+  }
+  return { ok: true };
+}
+
+// ライブ開始5分前アラーム発火時の通知配信
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (!alarm.name.startsWith(LIVE_REMINDER_ALARM_PREFIX)) return;
+  const videoId = alarm.name.slice(LIVE_REMINDER_ALARM_PREFIX.length);
+  if (!videoId) return;
+
+  void (async () => {
+    const data = await chrome.storage.local.get(LIVE_REMINDERS_STORAGE_KEY);
+    const map =
+      data[LIVE_REMINDERS_STORAGE_KEY] && typeof data[LIVE_REMINDERS_STORAGE_KEY] === 'object'
+        ? (data[LIVE_REMINDERS_STORAGE_KEY] as Record<string, StoredLiveReminder>)
+        : {};
+    const item = map[videoId];
+    if (!item) return;
+
+    // 発火済み項目を掃除
+    const nextMap = { ...map };
+    delete nextMap[videoId];
+    await chrome.storage.local.set({ [LIVE_REMINDERS_STORAGE_KEY]: nextMap });
+
+    // 開いている YouTube タブへ通知バナー表示メッセージを配信
+    try {
+      const tabs = await chrome.tabs.query({ url: '*://*.youtube.com/*' });
+      for (const tab of tabs) {
+        if (tab.id !== undefined) {
+          void chrome.tabs.sendMessage(tab.id, {
+            type: 'KUBEDECK_LIVE_REMINDER_FIRED',
+            item,
+          }).catch(() => {});
+        }
+      }
+    } catch {
+      // 無視
+    }
+  })();
+});
+
 chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
   if (!message || typeof message !== 'object' || !('type' in message)) {
     return false;
@@ -234,6 +325,59 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
       ? req.categories.filter((c): c is string => typeof c === 'string')
       : [];
     void fetchSponsorBlockSegments(videoId, categories).then((response) => sendResponse(response));
+    return true;
+  }
+
+  // AI 連携：エンドポイントのホスト権限確認・要求
+  if (type === 'KUBEDECK_AI_REQUEST_PERMISSION') {
+    const req = message as { endpointUrl?: string };
+    void requestAiEndpointPermission(typeof req.endpointUrl === 'string' ? req.endpointUrl : '')
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false, granted: false }));
+    return true;
+  }
+
+  // AI 連携：接続テスト
+  if (type === 'KUBEDECK_AI_TEST_CONNECTION') {
+    const req = message as { settings?: Parameters<typeof testAiConnection>[0] };
+    void testAiConnection(req.settings)
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false, error: '接続テストの処理に失敗しました。' }));
+    return true;
+  }
+
+  // AI 連携：チャンネルのフォルダ提案推論
+  if (type === 'KUBEDECK_AI_SUGGEST_FOLDER') {
+    const req = message as { input?: AiSuggestFolderInput };
+    if (!req.input) {
+      sendResponse({ ok: false, error: '推論入力が不足しています。' });
+      return false;
+    }
+    void suggestChannelFolder(req.input)
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false, error: 'AI 推論処理に失敗しました。' }));
+    return true;
+  }
+
+  // ライブ開始5分前通知アラームの登録
+  if (type === 'KUBEDECK_LIVE_REMINDER_SET') {
+    const req = message as { item?: StoredLiveReminder };
+    if (!req.item) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    void setLiveReminderAlarm(req.item)
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  // ライブ開始5分前通知アラームの解除
+  if (type === 'KUBEDECK_LIVE_REMINDER_REMOVE') {
+    const req = message as { videoId?: string };
+    void removeLiveReminderAlarm(typeof req.videoId === 'string' ? req.videoId : '')
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false }));
     return true;
   }
 

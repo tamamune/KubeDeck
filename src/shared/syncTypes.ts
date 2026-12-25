@@ -1,4 +1,4 @@
-import { ExtensionSettings } from './types';
+import { ExtensionSettings, ResumeWatchEntry, WatchStatsStore } from './types';
 
 /** Google Drive 同期データのスキーマバージョン */
 export const DRIVE_SYNC_SCHEMA_VERSION = 1;
@@ -55,6 +55,12 @@ export interface DriveSyncEnvelope {
   updatedAt: number;
   /** 同期対象の KubeDeck 独自設定 */
   settings: ExtensionSettings;
+  /** 視聴統計（syncWatchStats が ON の場合のみ直近12ヶ月分を含める） */
+  watchStats?: WatchStatsStore;
+  /** 視聴中リスト（長尺動画の続きから再生） */
+  resumeWatchList?: ResumeWatchEntry[];
+  /** 視聴完了トゥームストーン（videoId -> completedAt） */
+  resumeCompletedVideoIds?: Record<string, number>;
 }
 
 /**
@@ -76,6 +82,8 @@ export interface DriveSyncState {
   enabled: boolean;
   /** 設定変更時に自動アップロードするかどうか */
   autoSync: boolean;
+  /** 視聴統計（直近12ヶ月）を同期対象に含めるかどうか */
+  syncWatchStats: boolean;
   /** オプション画面から入力されたカスタム OAuth 2.0 クライアント ID */
   customClientId: string;
   /** オプション画面から入力されたカスタム OAuth 2.0 クライアント シークレット（リフレッシュトークン取得用・任意） */
@@ -100,6 +108,7 @@ export interface DriveSyncState {
 export const DEFAULT_DRIVE_SYNC_STATE: DriveSyncState = {
   enabled: false,
   autoSync: true,
+  syncWatchStats: false,
   customClientId: '',
   customClientSecret: '',
   lastSyncedAt: null,
@@ -209,7 +218,31 @@ export const SYNCABLE_SETTINGS_CATALOG: SyncCatalogItem[] = [
     key: 'player',
     label: 'プレイヤー拡張設定',
     description:
-      'タイムスタンプ＆チャプター表示、透明フロートコメント、字幕自動切替、カスタムおすすめ動画、SponsorBlock、ミニプレイヤー、就寝／休憩リマインダーの設定です。',
+      'タイムスタンプ＆チャプター表示、透明フロートコメント、字幕自動切替、カスタムおすすめ動画、SponsorBlock、ミニプレイヤー、就寝／休憩リマインダー、オーディオ拡張、自動プロファイル、視聴中リスト、次パート検知、Document PiP の設定です。',
+  },
+  {
+    key: 'randomPlayFilters',
+    label: 'ランダム再生フィルタ',
+    description:
+      'フォルダや動画尺・公開日・未視聴条件などを保存したランダム再生プリセット一覧です。',
+  },
+  {
+    key: 'digestQueuePresets',
+    label: 'ダイジェストキュー設定',
+    description:
+      '特定フォルダの新着動画をまとめて再生するためのダイジェストプリセット一覧です。',
+  },
+  {
+    key: 'aiFolderSuggest',
+    label: 'AI フォルダ分類提案設定',
+    description:
+      'AI プロバイダー・エンドポイント・モデル名・取得件数設定です（API キーはセキュリティのため端末ローカル専用で同期から除外されます）。',
+  },
+  {
+    key: 'smartFolders',
+    label: 'スマートフォルダ設定',
+    description:
+      'よく見るチャンネルや未視聴の長尺動画などを自動集計する動的フォルダの定義一覧です（視聴中リスト・完了状態も安全マージ同期）。',
   },
 ];
 
@@ -217,6 +250,12 @@ export const SYNCABLE_SETTINGS_CATALOG: SyncCatalogItem[] = [
  * Google Drive で共有しないデータ一覧
  */
 export const EXCLUDED_DATA_CATALOG: SyncCatalogItem[] = [
+  {
+    key: 'watch_stats_and_ai_api_key',
+    label: 'AI API キー（常時除外）／視聴統計（任意同期）',
+    description:
+      'AI フォルダ分類提案の API キーはセキュリティのため常に端末ローカル専用で同期から除外します。視聴統計（ytc_watch_stats）は同期トグルを ON にした場合のみ直近12ヶ月分を安全マージ同期します。',
+  },
   {
     key: 'youtube_playlists_and_history',
     label: 'YouTube の再生リスト中身・視聴履歴',
@@ -241,7 +280,10 @@ export const EXCLUDED_DATA_CATALOG: SyncCatalogItem[] = [
  * 同期設定の更新可能フィールド
  */
 export type DriveSyncConfigPatch = Partial<
-  Pick<DriveSyncState, 'enabled' | 'autoSync' | 'customClientId' | 'customClientSecret'>
+  Pick<
+    DriveSyncState,
+    'enabled' | 'autoSync' | 'syncWatchStats' | 'customClientId' | 'customClientSecret'
+  >
 >;
 
 /**

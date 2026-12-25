@@ -11,9 +11,14 @@ import { attachQuickAddButton, isVideoInQuickAddPlaylist } from './thumbnailEnha
 const SECTION_ID = 'ytc-custom-notifications-section';
 const BADGE_CLASS = 'ytc-notif-custom-badge';
 const TAB_ATTR = 'data-ytc-notif-tab';
+const TOAST_STACK_ID = 'ytc-notif-toast-stack';
+const POPPED_IDS_STORAGE_KEY = 'ytc_notif_popped_ids';
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const MAX_DISPLAY_ITEMS = 30;
 const MAX_SEEN_IDS = 200;
+const MAX_POPPED_IDS = 200;
+const TOAST_AUTO_HIDE_MS = 8000;
+const MAX_CONCURRENT_TOASTS = 3;
 
 type NotificationTab = 'kubedeck' | 'youtube';
 
@@ -31,6 +36,243 @@ let lastCheckedAt = 0;
 let fetching = false;
 let lastPanelRenderKey = '';
 let activeNotifTab: NotificationTab = 'kubedeck';
+let poppedVideoIds: Set<string> = new Set();
+let poppedIdsInitialized = false;
+let checkIntervalTimer: number | null = null;
+let previewNotificationItems: MatchedNotificationItem[] = [];
+const MAX_PREVIEW_ITEMS = 5;
+
+function loadPoppedIds(): void {
+  if (poppedIdsInitialized) return;
+  try {
+    const raw = localStorage.getItem(POPPED_IDS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        poppedVideoIds = new Set(parsed.filter((x): x is string => typeof x === 'string'));
+        poppedIdsInitialized = true;
+      }
+    }
+  } catch {
+    // 無視
+  }
+}
+
+function savePoppedIds(): void {
+  try {
+    const arr = Array.from(poppedVideoIds).slice(-MAX_POPPED_IDS);
+    poppedVideoIds = new Set(arr);
+    localStorage.setItem(POPPED_IDS_STORAGE_KEY, JSON.stringify(arr));
+  } catch {
+    // 無視
+  }
+}
+
+function ensureToastStack(): HTMLElement {
+  let stack = document.getElementById(TOAST_STACK_ID);
+  if (!stack) {
+    stack = document.createElement('div');
+    stack.id = TOAST_STACK_ID;
+    stack.setAttribute('aria-live', 'polite');
+    document.body.appendChild(stack);
+  }
+  return stack;
+}
+
+function removeToastElement(toast: HTMLElement): void {
+  if (toast.dataset.ytcClosing === 'true') return;
+  toast.dataset.ytcClosing = 'true';
+  toast.classList.remove('is-visible');
+  window.setTimeout(() => {
+    toast.remove();
+  }, 220);
+}
+
+/**
+ * 画面右下に新着通知ポップアップ（トースト）を表示する
+ * （表示後は seenVideoIds に追加しないため、そのままヘッダーの新着通知タブに未読として残る）
+ */
+function showNotificationToast(item: MatchedNotificationItem): void {
+  const stack = ensureToastStack();
+
+  // 同時表示上限を超えたら古いものから閉じる
+  const existing = Array.from(stack.querySelectorAll<HTMLElement>('.ytc-notif-toast'));
+  while (existing.length >= MAX_CONCURRENT_TOASTS) {
+    const oldest = existing.shift();
+    if (oldest) removeToastElement(oldest);
+  }
+
+  const toast = document.createElement('div');
+  toast.className = 'ytc-notif-toast';
+  toast.setAttribute('role', 'status');
+
+  const thumb = document.createElement('div');
+  thumb.className = 'ytc-notif-toast-thumb';
+  if (item.video.thumbnailUrl) {
+    const img = document.createElement('img');
+    img.src = item.video.thumbnailUrl;
+    img.alt = '';
+    thumb.appendChild(img);
+  }
+  if (item.video.isLive) {
+    const liveBadge = document.createElement('span');
+    liveBadge.className = 'ytc-notif-toast-live';
+    liveBadge.textContent = 'LIVE';
+    thumb.appendChild(liveBadge);
+  }
+
+  const body = document.createElement('div');
+  body.className = 'ytc-notif-toast-body';
+
+  const head = document.createElement('div');
+  head.className = 'ytc-notif-toast-head';
+
+  const badge = document.createElement('span');
+  badge.className = 'ytc-notif-toast-badge';
+  badge.textContent = item.matchedKeyword ? `新着: ${item.matchedKeyword}` : '新着通知';
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'ytc-notif-toast-close';
+  closeBtn.textContent = '×';
+  closeBtn.setAttribute('aria-label', '通知を閉じる');
+  closeBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    removeToastElement(toast);
+  });
+  head.append(badge, closeBtn);
+
+  const title = document.createElement('div');
+  title.className = 'ytc-notif-toast-title';
+  title.textContent = item.video.title;
+
+  const meta = document.createElement('div');
+  meta.className = 'ytc-notif-toast-meta';
+  meta.textContent = [item.video.channelName, item.video.publishedText].filter(Boolean).join(' • ');
+
+  body.append(head, title, meta);
+  toast.append(thumb, body);
+
+  toast.addEventListener('click', () => {
+    removeToastElement(toast);
+    if (item.video.watchUrl && item.video.watchUrl !== '#') {
+      location.href = item.video.watchUrl;
+    }
+  });
+
+  // 自動消去タイマー（ホバー中は一時停止）
+  let remainingMs = TOAST_AUTO_HIDE_MS;
+  let timerStartedAt = Date.now();
+  let hideTimer: number | null = window.setTimeout(() => removeToastElement(toast), remainingMs);
+
+  toast.addEventListener('mouseenter', () => {
+    if (hideTimer !== null) {
+      window.clearTimeout(hideTimer);
+      hideTimer = null;
+      remainingMs = Math.max(1000, remainingMs - (Date.now() - timerStartedAt));
+    }
+  });
+  toast.addEventListener('mouseleave', () => {
+    if (toast.dataset.ytcClosing === 'true') return;
+    timerStartedAt = Date.now();
+    hideTimer = window.setTimeout(() => removeToastElement(toast), remainingMs);
+  });
+
+  stack.appendChild(toast);
+  window.requestAnimationFrame(() => {
+    toast.classList.add('is-visible');
+  });
+}
+
+/**
+ * 新規検知した未読通知を右下にポップアップ表示する
+ */
+function dispatchPopupsForNewItems(
+  settings: ExtensionSettings,
+  items: MatchedNotificationItem[],
+): void {
+  loadPoppedIds();
+  const seenSet = new Set(settings.customNotifications.seenVideoIds);
+  const unreadUnpopped = items.filter(
+    (item) =>
+      item.video.videoId &&
+      !seenSet.has(item.video.videoId) &&
+      !poppedVideoIds.has(item.video.videoId),
+  );
+  if (unreadUnpopped.length === 0) return;
+
+  if (!poppedIdsInitialized) {
+    // 初回は大量表示を防ぎ、直近24時間以内の最新3件のみポップアップ表示する
+    const recent = unreadUnpopped.filter((item) => item.video.ageSeconds <= 24 * 3600);
+    const toShow = recent.slice(0, MAX_CONCURRENT_TOASTS);
+    for (const item of unreadUnpopped) {
+      poppedVideoIds.add(item.video.videoId);
+    }
+    poppedIdsInitialized = true;
+    savePoppedIds();
+    toShow.forEach((item, idx) => {
+      window.setTimeout(() => showNotificationToast(item), idx * 280);
+    });
+    return;
+  }
+
+  const toShow = unreadUnpopped.slice(0, MAX_CONCURRENT_TOASTS);
+  for (const item of unreadUnpopped) {
+    poppedVideoIds.add(item.video.videoId);
+  }
+  savePoppedIds();
+  toShow.forEach((item, idx) => {
+    window.setTimeout(() => showNotificationToast(item), idx * 280);
+  });
+}
+
+/**
+ * 設定のテストボタンから新着通知ポップアップを即時テスト表示し、
+ * ベル通知（「新着通知」タブ）と未読バッジにも未読として反映する
+ */
+export function previewCustomNotificationPopup(settings: ExtensionSettings): void {
+  latestSettings = settings;
+  const matched = computeMatchedNotifications(settings);
+  const base = matched.find((item) => !item.video.videoId.startsWith('test_notif_'));
+  const testId = `test_notif_${Date.now()}`;
+  const target: MatchedNotificationItem = base
+    ? {
+        ...base,
+        video: {
+          ...base.video,
+          videoId: testId,
+          publishedText: 'たった今（テスト）',
+          ageSeconds: 0,
+        },
+        matchedKeyword: base.matchedKeyword ?? 'テスト',
+      }
+    : {
+        video: {
+          videoId: testId,
+          title: '【テスト通知】新着動画ポップアップの表示確認です',
+          channelName: 'KubeDeck テストチャンネル',
+          channelUrl: '',
+          channelId: '',
+          watchUrl: '#',
+          thumbnailUrl: '',
+          publishedText: 'たった今',
+          durationText: '12:34',
+          viewsText: '',
+          uploadDateKey: '',
+          uploadDateLabel: '',
+          ageSeconds: 0,
+          isLive: false,
+          isShort: false,
+        },
+        matchedChannel: true,
+        matchedKeyword: 'テスト',
+      };
+
+  previewNotificationItems = [target, ...previewNotificationItems].slice(0, MAX_PREVIEW_ITEMS);
+  showNotificationToast(target);
+  renderNow();
+}
 
 /**
  * 通知コンテナに付与したタブ切り替え属性をすべて解除する
@@ -137,6 +379,13 @@ function computeMatchedNotifications(settings: ExtensionSettings): MatchedNotifi
   }
 
   results.sort((a, b) => a.video.ageSeconds - b.video.ageSeconds);
+  if (previewNotificationItems.length > 0) {
+    const seenSet = new Set(cn.seenVideoIds);
+    const activePreviews = previewNotificationItems.filter(
+      (item) => !seenSet.has(item.video.videoId),
+    );
+    return [...activePreviews, ...results];
+  }
   return results;
 }
 
@@ -470,6 +719,10 @@ async function checkRecentVideos(force = false): Promise<void> {
     const videos = await fetchSubscriptionRecentVideos(force);
     cachedVideos = videos;
     lastCheckedAt = Date.now();
+    if (latestSettings) {
+      const matched = computeMatchedNotifications(latestSettings);
+      dispatchPopupsForNewItems(latestSettings, matched);
+    }
   } catch {
     // 取得失敗時は次回インターバルまたは手動更新で再試行する
   } finally {
@@ -516,12 +769,22 @@ export function applyCustomNotifications(
   const isEnabled = cn.enabled && (cn.channelKeys.length > 0 || cn.keywords.length > 0);
 
   if (isEnabled) {
+    if (checkIntervalTimer === null) {
+      checkIntervalTimer = window.setInterval(() => {
+        if (latestSettings?.customNotifications.enabled && !fetching) {
+          void checkRecentVideos(false);
+        }
+      }, CHECK_INTERVAL_MS);
+    }
     const menu = findNotificationMenuRenderer();
     const panelJustOpened = Boolean(menu && isVisible(menu) && !document.getElementById(SECTION_ID));
     const isStale = Date.now() - lastCheckedAt > CHECK_INTERVAL_MS;
     if ((lastCheckedAt === 0 || isStale || panelJustOpened) && !fetching) {
       void checkRecentVideos(false);
     }
+  } else if (checkIntervalTimer !== null) {
+    window.clearInterval(checkIntervalTimer);
+    checkIntervalTimer = null;
   }
 
   renderNow();

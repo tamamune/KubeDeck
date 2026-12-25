@@ -24,6 +24,14 @@ export interface SubscriptionVideoItem {
   uploadDateLabel: string;
   isLive: boolean;
   isShort: boolean;
+  /** 配信予定・プレミア公開予定かどうか */
+  isUpcoming?: boolean;
+  /** プレミア公開かどうか */
+  isPremiere?: boolean;
+  /** 予定開始日時（Unix ms） */
+  scheduledStartTimeMs?: number;
+  /** YouTube 上の視聴済み進捗率（0〜100） */
+  watchedPercent?: number;
 }
 
 interface InnerTubeConfig {
@@ -51,6 +59,10 @@ let recentVideosPromise: Promise<SubscriptionVideoItem[]> | null = null;
 let allFeedVideosCache: SubscriptionVideoItem[] | null = null;
 let allFeedVideosFetchedAt = 0;
 let allFeedVideosPromise: Promise<SubscriptionVideoItem[]> | null = null;
+
+let liveUpcomingCache: SubscriptionVideoItem[] | null = null;
+let liveUpcomingFetchedAt = 0;
+let liveUpcomingPromise: Promise<SubscriptionVideoItem[]> | null = null;
 
 /**
  * URL パスを比較用に正規化する
@@ -452,15 +464,27 @@ function pushVideoIfWithinMaxAge(
     publishedText: string;
     isLive: boolean;
     isUpcoming?: boolean;
+    isPremiere?: boolean;
+    scheduledStartTimeMs?: number;
+    watchedPercent?: number;
   },
   maxAgeSeconds: number | null,
+  options?: { includeUpcoming?: boolean; upcomingOnly?: boolean },
 ): 'added' | 'older' | 'skipped' {
   const { videoId } = candidate;
-  if (!videoId || seen.has(videoId) || candidate.isUpcoming) return 'skipped';
+  if (!videoId || seen.has(videoId)) return 'skipped';
 
-  const parsedAge = candidate.isLive ? 0 : parseAgeSeconds(candidate.publishedText);
-  if (parsedAge === null) return 'skipped';
-  if (maxAgeSeconds !== null && parsedAge > maxAgeSeconds) return 'older';
+  const isUpcoming = Boolean(candidate.isUpcoming);
+  if (options?.upcomingOnly) {
+    if (!candidate.isLive && !isUpcoming) return 'skipped';
+  } else if (isUpcoming && !options?.includeUpcoming) {
+    return 'skipped';
+  }
+
+  const parsedAge = candidate.isLive || isUpcoming ? 0 : parseAgeSeconds(candidate.publishedText);
+  if (!candidate.isLive && !isUpcoming && parsedAge === null) return 'skipped';
+  const safeAge = parsedAge ?? 0;
+  if (!isUpcoming && maxAgeSeconds !== null && safeAge > maxAgeSeconds) return 'older';
 
   const safeThumb = candidate.thumbnailUrl
     ? candidate.thumbnailUrl.startsWith('//')
@@ -470,10 +494,9 @@ function pushVideoIfWithinMaxAge(
 
   const watchUrl = candidate.watchUrl || `/watch?v=${videoId}`;
   const isShort = watchUrl.includes('/shorts/');
-  const { key: uploadDateKey, label: uploadDateLabel } = formatUploadDate(parsedAge);
+  const { key: uploadDateKey, label: uploadDateLabel } = formatUploadDate(safeAge);
 
-  seen.add(videoId);
-  results.push({
+  const item: SubscriptionVideoItem = {
     videoId,
     title: candidate.title,
     channelName: candidate.channelName,
@@ -481,16 +504,79 @@ function pushVideoIfWithinMaxAge(
     channelId: candidate.channelId || undefined,
     watchUrl,
     thumbnailUrl: safeThumb,
-    durationText: candidate.isLive ? 'ライブ' : candidate.durationText,
+    durationText: candidate.isLive ? 'ライブ' : isUpcoming ? '予定' : candidate.durationText,
     viewsText: candidate.viewsText,
-    publishedText: candidate.isLive ? 'ライブ配信中' : candidate.publishedText,
-    ageSeconds: parsedAge,
+    publishedText: candidate.isLive
+      ? 'ライブ配信中'
+      : isUpcoming
+        ? candidate.publishedText || '配信予定'
+        : candidate.publishedText,
+    ageSeconds: safeAge,
     uploadDateKey,
     uploadDateLabel,
     isLive: candidate.isLive,
     isShort,
-  });
+  };
+  if (isUpcoming) item.isUpcoming = true;
+  if (candidate.isPremiere) item.isPremiere = true;
+  if (
+    typeof candidate.scheduledStartTimeMs === 'number' &&
+    Number.isFinite(candidate.scheduledStartTimeMs) &&
+    candidate.scheduledStartTimeMs > 0
+  ) {
+    item.scheduledStartTimeMs = candidate.scheduledStartTimeMs;
+  }
+  if (
+    typeof candidate.watchedPercent === 'number' &&
+    Number.isFinite(candidate.watchedPercent) &&
+    candidate.watchedPercent >= 0
+  ) {
+    item.watchedPercent = Math.min(100, Math.round(candidate.watchedPercent));
+  }
+
+  seen.add(videoId);
+  results.push(item);
   return 'added';
+}
+
+/**
+ * 予定開始テキスト（例: "2026/12/25 21:00" や "12月25日 21:00"）から Unix ms を推定する
+ */
+function parseUpcomingTimeFromText(text: string): number | undefined {
+  if (!text) return undefined;
+  const normalized = text.replace(/\s+/g, ' ').trim();
+
+  // YYYY/MM/DD HH:MM
+  const fullMatch = normalized.match(/(\d{4})[\/\-年](\d{1,2})[\/\-月](\d{1,2})日?\s*(\d{1,2}):(\d{2})/);
+  if (fullMatch) {
+    const dt = new Date(
+      Number(fullMatch[1]),
+      Number(fullMatch[2]) - 1,
+      Number(fullMatch[3]),
+      Number(fullMatch[4]),
+      Number(fullMatch[5]),
+    );
+    if (Number.isFinite(dt.getTime())) return dt.getTime();
+  }
+
+  // MM/DD HH:MM または M月D日 HH:MM
+  const mdMatch = normalized.match(/(\d{1,2})[\/月](\d{1,2})日?\s*(\d{1,2}):(\d{2})/);
+  if (mdMatch) {
+    const now = new Date();
+    const dt = new Date(
+      now.getFullYear(),
+      Number(mdMatch[1]) - 1,
+      Number(mdMatch[2]),
+      Number(mdMatch[3]),
+      Number(mdMatch[4]),
+    );
+    if (dt.getTime() < now.getTime() - 24 * 3600 * 1000) {
+      dt.setFullYear(dt.getFullYear() + 1);
+    }
+    if (Number.isFinite(dt.getTime())) return dt.getTime();
+  }
+
+  return undefined;
 }
 
 /**
@@ -501,6 +587,7 @@ function collectSubscriptionVideosFromData(
   seen: Set<string>,
   results: SubscriptionVideoItem[],
   maxAgeSeconds: number | null = SEVEN_DAYS_SECONDS,
+  options?: { includeUpcoming?: boolean; upcomingOnly?: boolean },
 ): { reachedOlderThanMaxAge: boolean } {
   let reachedOlderThanMaxAge = false;
   const stack: unknown[] = [root];
@@ -621,7 +708,31 @@ function collectSubscriptionVideosFromData(
           const isUpcoming =
             !isLive &&
             publishedText === '' &&
-            /予定|プレミア公開|Upcoming/i.test(partTexts.join(' '));
+            /予定|プレミア公開|Upcoming|Premieres/i.test(partTexts.join(' '));
+          const isPremiere = /プレミア|Premiere/i.test(partTexts.join(' '));
+          const scheduledStartTimeMs = isUpcoming
+            ? parseUpcomingTimeFromText(partTexts.join(' '))
+            : undefined;
+
+          let watchedPercent: number | undefined;
+          const progressNodes = findNestedByKey(tvm?.overlays, 'thumbnailOverlayProgressBarViewModel');
+          for (const pn of progressNodes) {
+            const pRec = asRecord(pn);
+            if (typeof pRec?.percentDurationWatched === 'number') {
+              watchedPercent = pRec.percentDurationWatched;
+              break;
+            }
+          }
+          if (watchedPercent === undefined) {
+            const segNodes = findNestedByKey(tvm?.overlays, 'thumbnailOverlayResumePlaybackRenderer');
+            for (const sn of segNodes) {
+              const sRec = asRecord(sn);
+              if (typeof sRec?.percentDurationWatched === 'number') {
+                watchedPercent = sRec.percentDurationWatched;
+                break;
+              }
+            }
+          }
 
           const status = pushVideoIfWithinMaxAge(
             seen,
@@ -636,11 +747,15 @@ function collectSubscriptionVideosFromData(
               thumbnailUrl,
               durationText,
               viewsText,
-              publishedText,
+              publishedText: isUpcoming ? partTexts.join(' / ') : publishedText,
               isLive,
               isUpcoming,
+              isPremiere,
+              scheduledStartTimeMs,
+              watchedPercent,
             },
             maxAgeSeconds,
+            options,
           );
           if (status === 'older') {
             reachedOlderThanMaxAge = true;
@@ -686,19 +801,44 @@ function collectSubscriptionVideosFromData(
           return mr?.style === 'BADGE_STYLE_TYPE_LIVE_NOW' || /ライブ|LIVE/i.test(readText(mr?.label));
         });
 
+        let watchedPercent: number | undefined;
         const overlays = Array.isArray(vr.thumbnailOverlays) ? vr.thumbnailOverlays : [];
         for (const ov of overlays) {
-          const ts = asRecord(asRecord(ov)?.thumbnailOverlayTimeStatusRenderer);
-          if (!ts) continue;
-          if (ts.style === 'LIVE') {
-            isLive = true;
-          } else if (!durationText) {
-            durationText = readText(ts.text);
+          const ovRec = asRecord(ov);
+          const ts = asRecord(ovRec?.thumbnailOverlayTimeStatusRenderer);
+          if (ts) {
+            if (ts.style === 'LIVE') {
+              isLive = true;
+            } else if (!durationText) {
+              durationText = readText(ts.text);
+            }
+          }
+          const resume = asRecord(ovRec?.thumbnailOverlayResumePlaybackRenderer);
+          if (resume && typeof resume.percentDurationWatched === 'number') {
+            watchedPercent = resume.percentDurationWatched;
           }
         }
         if (/人が視聴中|watching/i.test(viewsText)) {
           isLive = true;
         }
+
+        const upcomingData = asRecord(vr.upcomingEventData);
+        const isUpcoming = Boolean(upcomingData);
+        const startTimeRaw = upcomingData?.startTime;
+        const scheduledStartTimeMs =
+          typeof startTimeRaw === 'string' && /^\d+$/.test(startTimeRaw)
+            ? Number(startTimeRaw) * 1000
+            : typeof startTimeRaw === 'number' && Number.isFinite(startTimeRaw)
+              ? startTimeRaw * 1000
+              : isUpcoming
+                ? parseUpcomingTimeFromText(readText(upcomingData?.upcomingEventText) || publishedText)
+                : undefined;
+
+        const isPremiere =
+          badges.some((b) => {
+            const mr = asRecord(asRecord(b)?.metadataBadgeRenderer);
+            return /プレミア|PREMIERE/i.test(readText(mr?.label));
+          }) || /プレミア|PREMIERE/i.test(readText(upcomingData?.upcomingEventText));
 
         const thumbObj = asRecord(vr.thumbnail);
         const thumbs = Array.isArray(thumbObj?.thumbnails)
@@ -730,11 +870,15 @@ function collectSubscriptionVideosFromData(
             thumbnailUrl,
             durationText,
             viewsText,
-            publishedText,
+            publishedText: isUpcoming ? readText(upcomingData?.upcomingEventText) || publishedText : publishedText,
             isLive,
-            isUpcoming: Boolean(vr.upcomingEventData),
+            isUpcoming,
+            isPremiere,
+            scheduledStartTimeMs,
+            watchedPercent,
           },
           maxAgeSeconds,
+          options,
         );
         if (status === 'older') {
           reachedOlderThanMaxAge = true;
@@ -929,6 +1073,67 @@ export async function fetchSubscriptionFeedVideos(
     allFeedVideosPromise = null;
   });
   return allFeedVideosPromise;
+}
+
+/**
+ * 登録チャンネルから「配信中（LIVE）」「配信予定（UPCOMING）」「プレミア公開予定」のみを取得する
+ */
+export async function fetchSubscriptionLiveAndUpcoming(
+  force = false,
+): Promise<SubscriptionVideoItem[]> {
+  if (
+    !force &&
+    liveUpcomingCache &&
+    Date.now() - liveUpcomingFetchedAt < VIDEOS_CACHE_TTL_MS
+  ) {
+    return liveUpcomingCache;
+  }
+  if (!force && liveUpcomingPromise) {
+    return liveUpcomingPromise;
+  }
+
+  const run = async (): Promise<SubscriptionVideoItem[]> => {
+    const res = await fetch('/feed/subscriptions', { credentials: 'include' });
+    if (!res.ok) {
+      throw new Error(`ライブ配信情報の取得に失敗しました (HTTP ${res.status})`);
+    }
+    const html = await res.text();
+    const config = extractInnerTubeConfig(html);
+    const initialData = extractYtInitialData(html);
+
+    const seen = new Set<string>();
+    const results: SubscriptionVideoItem[] = [];
+    const opts = { upcomingOnly: true, includeUpcoming: true };
+
+    if (initialData) {
+      collectSubscriptionVideosFromData(initialData, seen, results, null, opts);
+      const usedTokens = new Set<string>();
+      let nextToken = extractContinuationToken(initialData, usedTokens);
+      for (let page = 0; page < 4 && nextToken && config.apiKey; page++) {
+        usedTokens.add(nextToken);
+        const nextData = await fetchBrowseContinuation(config, nextToken);
+        if (!nextData) break;
+        collectSubscriptionVideosFromData(nextData, seen, results, null, opts);
+        nextToken = extractContinuationToken(nextData, usedTokens);
+      }
+    }
+
+    results.sort((a, b) => {
+      if (a.isLive !== b.isLive) return a.isLive ? -1 : 1;
+      const ta = a.scheduledStartTimeMs ?? Number.MAX_SAFE_INTEGER;
+      const tb = b.scheduledStartTimeMs ?? Number.MAX_SAFE_INTEGER;
+      return ta - tb;
+    });
+
+    liveUpcomingCache = results;
+    liveUpcomingFetchedAt = Date.now();
+    return results;
+  };
+
+  liveUpcomingPromise = run().finally(() => {
+    liveUpcomingPromise = null;
+  });
+  return liveUpcomingPromise;
 }
 
 /**

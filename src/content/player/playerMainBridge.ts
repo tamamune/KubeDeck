@@ -24,7 +24,7 @@ interface YtCaptionTrack {
 }
 
 interface YtMoviePlayerElement extends HTMLElement {
-  getVideoData?: () => { video_id?: string; title?: string };
+  getVideoData?: () => { video_id?: string; title?: string; author?: string };
   getPlayerResponse?: () => Record<string, unknown> | undefined;
   getDuration?: () => number;
   getAudioTrack?: () => { id?: string; captionTrack?: { languageCode?: string } } | undefined;
@@ -32,6 +32,10 @@ interface YtMoviePlayerElement extends HTMLElement {
   setOption?: (module: string, option: string, value: unknown) => void;
   loadModule?: (module: string) => void;
   unloadModule?: (module: string) => void;
+  getPlaybackQuality?: () => string;
+  getAvailableQualityLevels?: () => string[];
+  setPlaybackQualityRange?: (min: string, max?: string) => void;
+  setPlaybackQuality?: (quality: string) => void;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -373,6 +377,24 @@ function handleGetVideoMeta(): PlayerVideoMeta {
       (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')),
   );
 
+  const channelId =
+    typeof videoDetails?.channelId === 'string' ? videoDetails.channelId.trim() : '';
+  const channelTitle =
+    (typeof videoDetails?.author === 'string' ? videoDetails.author.trim() : '') ||
+    (typeof videoData?.author === 'string' ? videoData.author.trim() : '');
+
+  let currentQuality = '';
+  let availableQualities: string[] = [];
+  try {
+    currentQuality = player?.getPlaybackQuality?.() ?? '';
+    const rawLevels = player?.getAvailableQualityLevels?.();
+    if (Array.isArray(rawLevels)) {
+      availableQualities = rawLevels.filter((q): q is string => typeof q === 'string' && q.length > 0);
+    }
+  } catch {
+    // 無視
+  }
+
   return {
     videoId,
     title,
@@ -381,6 +403,10 @@ function handleGetVideoMeta(): PlayerVideoMeta {
     audioLang,
     chapters,
     isAdPlaying,
+    channelId,
+    channelTitle,
+    currentQuality,
+    availableQualities,
   };
 }
 
@@ -507,6 +533,135 @@ function handleSetSubtitlesJapanese(): PlayerCaptionState {
 }
 
 /**
+ * 指定言語（または自動翻訳）で字幕をONにする
+ */
+function handleSetSubtitlesLanguage(
+  languageCode: string,
+  autoTranslate: boolean,
+): PlayerCaptionState {
+  const player = getPlayer();
+  if (!player) return handleGetCaptionState();
+
+  const targetLang = normalizeLangCode(languageCode) || 'ja';
+
+  try {
+    player.loadModule?.('captions');
+  } catch {
+    // 無視
+  }
+
+  let tracklist: YtCaptionTrack[] = [];
+  try {
+    const rawList = player.getOption?.('captions', 'tracklist');
+    if (Array.isArray(rawList)) {
+      tracklist = rawList as YtCaptionTrack[];
+    }
+  } catch {
+    // 無視
+  }
+
+  if (tracklist.length > 0) {
+    if (autoTranslate) {
+      const base = tracklist.find((t) => t.is_default) ?? tracklist[0];
+      const translatedTrack: YtCaptionTrack = {
+        ...base,
+        translationLanguage: {
+          languageCode: targetLang,
+          languageName: targetLang === 'ja' ? '日本語' : targetLang,
+        },
+      };
+      try {
+        player.setOption?.('captions', 'track', translatedTrack);
+      } catch {
+        // 無視
+      }
+    } else {
+      const manual = tracklist.find(
+        (t) => normalizeLangCode(t.languageCode ?? '') === targetLang && t.kind !== 'asr',
+      );
+      const asr = tracklist.find(
+        (t) => normalizeLangCode(t.languageCode ?? '') === targetLang && t.kind === 'asr',
+      );
+      const target = manual ?? asr ?? tracklist.find((t) => t.is_default) ?? tracklist[0];
+      try {
+        player.setOption?.('captions', 'track', target);
+      } catch {
+        // 無視
+      }
+    }
+  }
+
+  const btn = getSubtitlesButton();
+  if (btn && btn.getAttribute('aria-pressed') !== 'true') {
+    btn.click();
+  }
+
+  return handleGetCaptionState();
+}
+
+const QUALITY_ORDER = [
+  'highres',
+  'hd2160',
+  'hd1440',
+  'hd1080',
+  'hd720',
+  'large',
+  'medium',
+  'small',
+  'tiny',
+];
+
+/**
+ * 再生画質を設定する（利用不可の場合は近似画質へフォールバック）
+ */
+function handleSetPlaybackQuality(requested: string): { appliedQuality: string } {
+  const player = getPlayer();
+  if (!player) return { appliedQuality: '' };
+
+  const target = requested.trim();
+  if (!target || target === 'auto') {
+    try {
+      player.setPlaybackQualityRange?.('tiny', 'highres');
+      player.setPlaybackQuality?.('auto');
+    } catch {
+      // 無視
+    }
+    return { appliedQuality: 'auto' };
+  }
+
+  let levels: string[] = [];
+  try {
+    const raw = player.getAvailableQualityLevels?.();
+    if (Array.isArray(raw)) {
+      levels = raw.filter((q): q is string => typeof q === 'string' && q !== 'auto');
+    }
+  } catch {
+    // 無視
+  }
+
+  let resolved = target;
+  if (levels.length > 0 && !levels.includes(target)) {
+    const reqIdx = QUALITY_ORDER.indexOf(target);
+    if (reqIdx >= 0) {
+      // 希望以下の最も高い画質を優先し、なければ最上位の低画質を選ぶ
+      const lower = QUALITY_ORDER.slice(reqIdx + 1).find((q) => levels.includes(q));
+      const higher = [...QUALITY_ORDER.slice(0, reqIdx)].reverse().find((q) => levels.includes(q));
+      resolved = lower ?? higher ?? levels[0];
+    } else {
+      resolved = levels[0];
+    }
+  }
+
+  try {
+    player.setPlaybackQualityRange?.(resolved, resolved);
+    player.setPlaybackQuality?.(resolved);
+  } catch {
+    // 無視
+  }
+  return { appliedQuality: resolved };
+}
+
+/**
  * 字幕ON/OFFを切り替える
  */
 function handleToggleSubtitles(): PlayerCaptionState {
@@ -581,8 +736,17 @@ export function initPlayerMainBridge(): void {
         case 'setSubtitlesJapanese':
           data = handleSetSubtitlesJapanese();
           break;
+        case 'setSubtitlesLanguage':
+          data = handleSetSubtitlesLanguage(
+            typeof msg.languageCode === 'string' ? msg.languageCode : 'ja',
+            Boolean(msg.autoTranslate),
+          );
+          break;
         case 'toggleSubtitles':
           data = handleToggleSubtitles();
+          break;
+        case 'setPlaybackQuality':
+          data = handleSetPlaybackQuality(typeof msg.quality === 'string' ? msg.quality : 'auto');
           break;
         default:
           throw new Error(`未対応のブリッジアクション: ${String(msg.action)}`);

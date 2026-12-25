@@ -1,4 +1,4 @@
-import { ExtensionSettings, FeedFilterSettings } from '../shared/types';
+import { ExtensionSettings } from '../shared/types';
 import {
   extractVideoMeta,
   isShortsSectionElement,
@@ -6,6 +6,10 @@ import {
   sortVideoItems,
   VideoMetaInfo,
 } from './feedFilter';
+import {
+  buildHomeSmartFolderContext,
+  getEffectiveSmartFolders,
+} from './smartFolders';
 import { getCachedSubscribedChannelLookup } from './subscriptionsFetcher';
 import {
   createSupplementShortCard,
@@ -72,9 +76,19 @@ function resolveEffectiveGridColumns(
 /**
  * 通常動画とショート棚等のセクションの並び順（CSS order）およびフィルタ表示を調整する
  */
-function rebalanceGridOrder(gridColumns: number, feedFilter: FeedFilterSettings): void {
+function rebalanceGridOrder(settings: ExtensionSettings): void {
+  const { gridColumns, feedFilter } = settings;
   const root = document.documentElement;
   const subscribedLookup = getCachedSubscribedChannelLookup();
+
+  const activeSmartFolder = feedFilter.activeSmartFolderId
+    ? getEffectiveSmartFolders(settings).find(
+        (f) => f.id === feedFilter.activeSmartFolderId && f.enabled,
+      ) ?? null
+    : null;
+  const smartContext = activeSmartFolder
+    ? buildHomeSmartFolderContext(activeSmartFolder, settings)
+    : null;
 
   const contentsList = document.querySelectorAll<HTMLElement>(
     'ytd-rich-grid-renderer > #contents.ytd-rich-grid-renderer',
@@ -83,14 +97,7 @@ function rebalanceGridOrder(gridColumns: number, feedFilter: FeedFilterSettings)
   let anyReordered = false;
 
   contentsList.forEach((contents) => {
-    // 登録チャンネル週間ビューが有効なホーム画面では通常グリッド操作をスキップする
-    if (
-      root.dataset.ytcSubWeeklyActive === 'true' &&
-      contents.closest('ytd-browse[page-subtype="home"]')
-    ) {
-      return;
-    }
-
+    const isHomeGrid = Boolean(contents.closest('ytd-browse[page-subtype="home"]'));
     const directChildren = Array.from(contents.children) as HTMLElement[];
     const items: HTMLElement[] = [];
     for (const child of directChildren) {
@@ -102,6 +109,15 @@ function rebalanceGridOrder(gridColumns: number, feedFilter: FeedFilterSettings)
       } else {
         items.push(child);
       }
+    }
+
+    // ホーム画面以外（チャンネルの動画・ショート・ライブタブ等）ではホーム用フィルタ・並び替えを適用しない
+    if (!isHomeGrid) {
+      for (const child of items) {
+        delete child.dataset.ytcFilteredOut;
+        setOrderIfChanged(child, '');
+      }
+      return;
     }
 
     const firstVideo = items.find(
@@ -126,7 +142,7 @@ function rebalanceGridOrder(gridColumns: number, feedFilter: FeedFilterSettings)
       const tag = child.tagName.toLowerCase();
       if (tag === 'ytd-rich-item-renderer') {
         const meta = extractVideoMeta(child);
-        const hide = shouldHideVideoItem(meta, feedFilter, subscribedLookup);
+        const hide = shouldHideVideoItem(meta, feedFilter, subscribedLookup, smartContext);
         if (hide) {
           child.dataset.ytcFilteredOut = 'true';
           setOrderIfChanged(child, '');
@@ -135,7 +151,9 @@ function rebalanceGridOrder(gridColumns: number, feedFilter: FeedFilterSettings)
           visibleVideos.push({ el: child, meta, index: visibleVideos.length });
         }
       } else if (tag === 'ytd-rich-section-renderer') {
-        const hideShelf = feedFilter.hideShortsShelf && isShortsSectionElement(child);
+        const hideShelf =
+          (feedFilter.hideShortsShelf || Boolean(activeSmartFolder?.params.excludeShorts)) &&
+          isShortsSectionElement(child);
         if (hideShelf) {
           child.dataset.ytcFilteredOut = 'true';
           setOrderIfChanged(child, '');
@@ -541,7 +559,7 @@ export function applyLayoutSettings(settings: ExtensionSettings): void {
       grid.style.removeProperty('--ytd-rich-grid-items-per-row');
     });
   }
-  rebalanceGridOrder(settings.gridColumns, settings.feedFilter);
+  rebalanceGridOrder(settings);
 
   applyShortsShelfLayout(settings.shortsColumns);
 }

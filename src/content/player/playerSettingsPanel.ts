@@ -1,28 +1,24 @@
 import {
   DEFAULT_SETTINGS,
   ExtensionSettings,
-  FloatCommentEndBehavior,
-  FloatCommentPosition,
-  MiniPlayerCorner,
   PlayerSettings,
-  SponsorBlockAction,
-  SponsorBlockCategory,
 } from '../../shared/types';
-import { fetchUserPlaylists, PlaylistSummary } from '../playlistFetcher';
+import { openSettingsModal } from '../settingsModal';
+import { resumeAudioEnhancer, updateAudioEnhancer } from './audioEnhancer';
+import { openDocumentPip } from './documentPip';
+import {
+  buildProfileFromCurrentState,
+  getActiveProfileContext,
+} from './playerProfileManager';
+import {
+  isCurrentVideoResumePinned,
+  toggleCurrentVideoResumePin,
+} from './resumeWatchManager';
+import { getSubtitleAutoState, toggleSubtitlesManual } from './subtitleAuto';
 import { getMoviePlayer } from './types';
-import { SPONSORBLOCK_CATEGORY_META } from './sponsorBlock';
 
 const SETTINGS_BTN_CLASS = 'ytc-player-settings-btn';
 const SETTINGS_POPUP_CLASS = 'ytc-player-settings-popup';
-
-type SectionKey =
-  | 'timestamps'
-  | 'floatComments'
-  | 'subtitleAuto'
-  | 'customEndscreen'
-  | 'sponsorBlock'
-  | 'miniPlayer'
-  | 'reminders';
 
 let currentVideoId = '';
 let latestSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
@@ -33,24 +29,7 @@ let toolbarBtn: HTMLButtonElement | null = null;
 let popupEl: HTMLElement | null = null;
 let outsideClickHandler: ((e: MouseEvent) => void) | null = null;
 let keydownHandler: ((e: KeyboardEvent) => void) | null = null;
-
-let userPlaylistsCache: PlaylistSummary[] | null = null;
-let userPlaylistsLoading = false;
 let lastRenderedSignature = '';
-
-/** 開閉状態を保持するセクション集合（初期表示は一覧性を重視して主要1つのみ展開） */
-const openSections = new Set<SectionKey>(['floatComments']);
-
-/**
- * 描画対象の設定状態を表すシグネチャ文字列を生成する
- */
-function buildRenderSignature(settings: ExtensionSettings): string {
-  return JSON.stringify({
-    player: settings.player,
-    quickAddPlaylistTitle: settings.quickAddPlaylistTitle,
-    playlistsCount: userPlaylistsCache?.length ?? -1,
-  });
-}
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -63,9 +42,6 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-/**
- * プレイヤー設定を部分更新する
- */
 function updatePlayerSettings(patch: Partial<PlayerSettings>): void {
   if (!latestUpdateCallback) return;
   latestUpdateCallback({
@@ -76,109 +52,65 @@ function updatePlayerSettings(patch: Partial<PlayerSettings>): void {
   });
 }
 
-/**
- * カスタムおすすめ動画の選出元フォルダ用に再生リスト一覧を読み込む
- */
-async function loadPlaylistsIfNeeded(): Promise<void> {
-  if (userPlaylistsLoading || userPlaylistsCache !== null) return;
-  userPlaylistsLoading = true;
-  try {
-    userPlaylistsCache = await fetchUserPlaylists();
-  } catch {
-    userPlaylistsCache = [];
-  } finally {
-    userPlaylistsLoading = false;
-    if (popupOpen) {
-      renderPopupContent();
-    }
-  }
+function buildRenderSignature(settings: ExtensionSettings): string {
+  const ctx = getActiveProfileContext();
+  const sub = getSubtitleAutoState();
+  return JSON.stringify({
+    p: {
+      fc: settings.player.floatComments.enabled,
+      fcSize: settings.player.floatComments.fontSize,
+      fcSpeed: settings.player.floatComments.scrollSpeed,
+      ts: settings.player.timestampsEnabled,
+      sb: settings.player.sponsorBlock.enabled,
+      mp: settings.player.miniPlayer.enabled,
+      dpip: settings.player.documentPip.enabled,
+      ae: settings.player.audioEnhancer.enabled,
+      aeNight: settings.player.audioEnhancer.nightMode,
+      aeBoost: settings.player.audioEnhancer.boostPercent,
+    },
+    sub,
+    profile: ctx.matchedLabel,
+    channelId: ctx.channelId,
+    folderId: ctx.folderId,
+    pinned: currentVideoId ? isCurrentVideoResumePinned(currentVideoId) : false,
+  });
 }
 
-/**
- * ON/OFF トグル行を作成する
- */
-function createToggleRow(
+function createQuickToggleRow(
   label: string,
-  desc: string,
   checked: boolean,
   onChange: (next: boolean) => void,
 ): HTMLElement {
-  const row = el('div', 'ytc-player-setting-row');
-  const meta = el('div', 'ytc-player-setting-meta');
-  meta.append(
-    el('div', 'ytc-player-setting-label', label),
-    el('div', 'ytc-player-setting-desc', desc),
-  );
-
-  const toggle = el('label', 'ytc-player-switch');
+  const row = el('label', 'ytc-qm-toggle-row');
+  const text = el('span', 'ytc-qm-toggle-label', label);
   const input = document.createElement('input');
   input.type = 'checkbox';
   input.checked = checked;
   input.addEventListener('change', () => onChange(input.checked));
-  const slider = el('span', 'ytc-player-switch-slider');
-  toggle.append(input, slider);
-
-  row.append(meta, toggle);
+  row.append(text, input);
   return row;
 }
 
 /**
- * 折りたたみ可能な設定セクションを作成する
- */
-function createSection(
-  key: SectionKey,
-  title: string,
-  isEnabled: boolean,
-): { details: HTMLDetailsElement; body: HTMLElement } {
-  const details = document.createElement('details');
-  details.className = 'ytc-ps-section';
-  details.open = openSections.has(key);
-  details.addEventListener('toggle', () => {
-    if (details.open) {
-      openSections.add(key);
-    } else {
-      openSections.delete(key);
-    }
-  });
-
-  const summary = el('summary', 'ytc-ps-summary');
-  const titleSpan = el('span', 'ytc-ps-summary-title', title);
-  const badge = el('span', `ytc-ps-badge ${isEnabled ? 'is-on' : 'is-off'}`, isEnabled ? 'ON' : 'OFF');
-  summary.append(titleSpan, badge);
-
-  const body = el('div', 'ytc-ps-section-body');
-  details.append(summary, body);
-  return { details, body };
-}
-
-/**
- * ポップアップ内の設定UI全体を描画する
+ * 視聴中クイック設定ポップアップを描画する
+ * （詳細な全プレイヤー設定は中央設定モーダルの「プレイヤー」タブへ集約）
  */
 function renderPopupContent(): void {
   if (!popupEl) return;
 
-  // 入力欄にフォーカス中は値がリセットされないよう再描画をスキップ
-  const activeEl = document.activeElement as HTMLElement | null;
-  if (
-    activeEl &&
-    popupEl.contains(activeEl) &&
-    (activeEl.tagName === 'INPUT' && (activeEl as HTMLInputElement).type !== 'checkbox')
-  ) {
-    return;
-  }
-
   lastRenderedSignature = buildRenderSignature(latestSettings);
-  const prevScrollTop = popupEl.querySelector<HTMLElement>('.ytc-ps-body')?.scrollTop ?? 0;
   const p = latestSettings.player;
+  const subState = getSubtitleAutoState();
+  const profileCtx = getActiveProfileContext();
 
   popupEl.innerHTML = '';
 
   // ヘッダー
   const header = el('div', 'ytc-ps-header');
-  header.appendChild(el('span', 'ytc-ps-title', 'プレイヤー設定'));
+  header.appendChild(el('span', 'ytc-ps-title', 'KubeDeck クイック設定'));
   const closeBtn = el('button', 'ytc-ps-close-btn', '×');
   closeBtn.type = 'button';
-  closeBtn.setAttribute('aria-label', 'プレイヤー設定を閉じる');
+  closeBtn.setAttribute('aria-label', '閉じる');
   closeBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     closePopup();
@@ -186,423 +118,242 @@ function renderPopupContent(): void {
   header.appendChild(closeBtn);
   popupEl.appendChild(header);
 
-  // スクロール可能な本文
-  const bodyWrap = el('div', 'ytc-ps-body');
+  const body = el('div', 'ytc-ps-body ytc-qm-body');
 
-  // 1. タイムスタンプ＆チャプター
-  {
-    const { details, body } = createSection('timestamps', 'タイムスタンプ＆チャプター', p.timestampsEnabled);
-    body.appendChild(
-      createToggleRow(
-        'ツールバーまとめ表示',
-        'コメント欄のタイムスタンプとチャプターを件数表示し、一覧からジャンプ可能にします。',
-        p.timestampsEnabled,
-        (next) => updatePlayerSettings({ timestampsEnabled: next }),
-      ),
-    );
-    bodyWrap.appendChild(details);
+  // 最上部クイックアクションバー（PiP / 字幕切替 / 位置ピン留め）
+  const quickBar = el('div', 'ytc-qm-action-bar');
+
+  if (p.documentPip.enabled) {
+    const pipBtn = el('button', 'ytc-qm-action-btn', 'ミニ窓 (PiP)');
+    pipBtn.type = 'button';
+    pipBtn.addEventListener('click', () => {
+      closePopup();
+      openDocumentPip();
+    });
+    quickBar.appendChild(pipBtn);
   }
 
-  // 2. 透明フロートコメント
-  {
-    const { details, body } = createSection('floatComments', '透明フロートコメント', p.floatComments.enabled);
-    body.appendChild(
-      createToggleRow(
-        '透明フロートコメントを表示',
-        '再生中にコメントを下から上へスクロール表示します（ドラッグで自由配置）。',
-        p.floatComments.enabled,
-        (next) => updatePlayerSettings({ floatComments: { ...p.floatComments, enabled: next } }),
-      ),
+  const langTag =
+    subState.detectedLang === 'ja' ? '日' : subState.detectedLang === 'foreign' ? '外' : '？';
+  const subBtn = el(
+    'button',
+    `ytc-qm-action-btn${subState.captionsOn ? ' is-active' : ''}`,
+    `字幕: ${langTag} (${subState.captionsOn ? 'ON' : 'OFF'})`,
+  );
+  subBtn.type = 'button';
+  subBtn.addEventListener('click', () => {
+    void toggleSubtitlesManual().then(() => {
+      if (popupOpen) renderPopupContent();
+    });
+  });
+  quickBar.appendChild(subBtn);
+
+  if (currentVideoId) {
+    const pinned = isCurrentVideoResumePinned(currentVideoId);
+    const pinBtn = el(
+      'button',
+      `ytc-qm-action-btn${pinned ? ' is-active' : ''}`,
+      pinned ? 'ピン留め中' : '位置ピン留め',
     );
-
-    const grid = el('div', 'ytc-player-grid');
-
-    // 配置
-    const posWrap = el('label', 'ytc-player-field');
-    posWrap.appendChild(el('span', 'ytc-player-field-label', '配置'));
-    const posSelect = document.createElement('select');
-    posSelect.className = 'ytc-ps-select';
-    for (const opt of [
-      { value: 'left', label: '左' },
-      { value: 'right', label: '右' },
-      { value: 'manual', label: '手動（ドラッグ位置）' },
-    ] as const) {
-      const o = document.createElement('option');
-      o.value = opt.value;
-      o.textContent = opt.label;
-      o.selected = p.floatComments.position === opt.value;
-      posSelect.appendChild(o);
-    }
-    posSelect.addEventListener('change', () => {
-      updatePlayerSettings({
-        floatComments: { ...p.floatComments, position: posSelect.value as FloatCommentPosition },
+    pinBtn.type = 'button';
+    pinBtn.title = '動画尺に関係なく再生位置を記録して続きから再開します';
+    pinBtn.addEventListener('click', () => {
+      void toggleCurrentVideoResumePin(currentVideoId, latestSettings).then(() => {
+        if (popupOpen) renderPopupContent();
       });
     });
-    posWrap.appendChild(posSelect);
-    grid.appendChild(posWrap);
-
-    // 終了時の挙動
-    const endWrap = el('label', 'ytc-player-field');
-    endWrap.appendChild(el('span', 'ytc-player-field-label', '終了時の挙動'));
-    const endSelect = document.createElement('select');
-    endSelect.className = 'ytc-ps-select';
-    for (const opt of [
-      { value: 'loop', label: 'ループ' },
-      { value: 'hide', label: '消す' },
-    ] as const) {
-      const o = document.createElement('option');
-      o.value = opt.value;
-      o.textContent = opt.label;
-      o.selected = p.floatComments.endBehavior === opt.value;
-      endSelect.appendChild(o);
-    }
-    endSelect.addEventListener('change', () => {
-      updatePlayerSettings({
-        floatComments: { ...p.floatComments, endBehavior: endSelect.value as FloatCommentEndBehavior },
-      });
-    });
-    endWrap.appendChild(endSelect);
-    grid.appendChild(endWrap);
-
-    // 文字サイズ
-    const fontWrap = el('label', 'ytc-player-field');
-    const fontLabel = el('span', 'ytc-player-field-label', `文字サイズ: ${p.floatComments.fontSize}px`);
-    const fontRange = document.createElement('input');
-    fontRange.type = 'range';
-    fontRange.min = '10';
-    fontRange.max = '24';
-    fontRange.step = '1';
-    fontRange.value = String(p.floatComments.fontSize);
-    fontRange.addEventListener('input', () => {
-      fontLabel.textContent = `文字サイズ: ${fontRange.value}px`;
-    });
-    fontRange.addEventListener('change', () => {
-      updatePlayerSettings({
-        floatComments: { ...p.floatComments, fontSize: Number(fontRange.value) },
-      });
-    });
-    fontWrap.append(fontLabel, fontRange);
-    grid.appendChild(fontWrap);
-
-    // スクロール速度
-    const speedWrap = el('label', 'ytc-player-field');
-    const formatSpeed = (v: number) => (v === 0 ? '停止' : `${v.toFixed(1)}倍`);
-    const speedLabel = el('span', 'ytc-player-field-label', `スクロール速度: ${formatSpeed(p.floatComments.scrollSpeed)}`);
-    const speedRange = document.createElement('input');
-    speedRange.type = 'range';
-    speedRange.min = '0';
-    speedRange.max = '3';
-    speedRange.step = '0.2';
-    speedRange.value = String(p.floatComments.scrollSpeed);
-    speedRange.addEventListener('input', () => {
-      speedLabel.textContent = `スクロール速度: ${formatSpeed(Number(speedRange.value))}`;
-    });
-    speedRange.addEventListener('change', () => {
-      updatePlayerSettings({
-        floatComments: { ...p.floatComments, scrollSpeed: Number(speedRange.value) },
-      });
-    });
-    speedWrap.append(speedLabel, speedRange);
-    grid.appendChild(speedWrap);
-
-    body.appendChild(grid);
-    bodyWrap.appendChild(details);
+    quickBar.appendChild(pinBtn);
   }
 
-  // 3. 言語判定＆字幕自動操作
-  {
-    const { details, body } = createSection('subtitleAuto', '言語判定＆字幕自動操作（日 / 外）', p.subtitleAuto.enabled);
-    body.appendChild(
-      createToggleRow(
-        '自動で字幕を切り替え',
-        '日本語動画は字幕OFF、外国語動画は字幕ON＋日本語（自動翻訳含む）を自動選択します。',
-        p.subtitleAuto.enabled,
-        (next) => updatePlayerSettings({ subtitleAuto: { enabled: next } }),
-      ),
-    );
-    bodyWrap.appendChild(details);
-  }
+  body.appendChild(quickBar);
 
-  // 4. カスタムおすすめ動画
-  {
-    const { details, body } = createSection('customEndscreen', 'カスタムおすすめ動画（4枚横並び）', p.customEndscreen.enabled);
-    body.appendChild(
-      createToggleRow(
-        'YouTube標準のおすすめを置き換える',
-        '1枚目は再生リストの次動画、2〜4枚目は指定フォルダからランダム表示します。',
-        p.customEndscreen.enabled,
-        (next) => updatePlayerSettings({ customEndscreen: { ...p.customEndscreen, enabled: next } }),
-      ),
-    );
+  // プロファイル簡易操作バー
+  const profBox = el('div', 'ytc-qm-profile-box');
+  const profHead = el('div', 'ytc-qm-profile-head');
+  profHead.appendChild(el('span', 'ytc-qm-profile-label', 'プロファイル:'));
+  profHead.appendChild(
+    el(
+      'span',
+      `ytc-ps-profile-badge is-${profileCtx.matchedSource}`,
+      profileCtx.matchedLabel,
+    ),
+  );
+  profBox.appendChild(profHead);
 
-    const grid = el('div', 'ytc-player-grid');
-    const secWrap = el('label', 'ytc-player-field');
-    const secLabel = el('span', 'ytc-player-field-label', `表示: 終了 ${p.customEndscreen.showBeforeEndSeconds} 秒前`);
-    const secRange = document.createElement('input');
-    secRange.type = 'range';
-    secRange.min = '5';
-    secRange.max = '60';
-    secRange.step = '1';
-    secRange.value = String(p.customEndscreen.showBeforeEndSeconds);
-    secRange.addEventListener('input', () => {
-      secLabel.textContent = `表示: 終了 ${secRange.value} 秒前`;
-    });
-    secRange.addEventListener('change', () => {
-      updatePlayerSettings({
-        customEndscreen: { ...p.customEndscreen, showBeforeEndSeconds: Number(secRange.value) },
+  const profBtns = el('div', 'ytc-qm-profile-btns');
+  const chTargetId = profileCtx.channelId || profileCtx.channelKey;
+  if (chTargetId) {
+    const saveChBtn = el('button', 'ytc-ps-action-btn is-primary', 'このCHに保存');
+    saveChBtn.type = 'button';
+    saveChBtn.addEventListener('click', () => {
+      void buildProfileFromCurrentState('channel', chTargetId, latestSettings).then((nextProfile) => {
+        const others = p.autoProfiles.filter(
+          (item) => !(item.targetType === 'channel' && item.targetId === chTargetId),
+        );
+        updatePlayerSettings({ autoProfiles: [...others, nextProfile] });
       });
     });
-    secWrap.append(secLabel, secRange);
-    grid.appendChild(secWrap);
+    profBtns.appendChild(saveChBtn);
+  }
 
-    const plWrap = el('label', 'ytc-player-field');
-    plWrap.appendChild(el('span', 'ytc-player-field-label', '選出元フォルダ'));
-    const plSelect = document.createElement('select');
-    plSelect.className = 'ytc-ps-select';
-    const defaultOpt = document.createElement('option');
-    defaultOpt.value = '';
-    defaultOpt.textContent = latestSettings.quickAddPlaylistTitle
-      ? `後で見る設定と同じ（${latestSettings.quickAddPlaylistTitle}）`
-      : '後で見る設定と同じ（WL）';
-    defaultOpt.selected = !p.customEndscreen.folderPlaylistId;
-    plSelect.appendChild(defaultOpt);
-
-    if (userPlaylistsCache) {
-      for (const pl of userPlaylistsCache) {
-        const o = document.createElement('option');
-        o.value = pl.id;
-        o.textContent = `${pl.title}${pl.countText ? ` (${pl.countText})` : ''}`;
-        o.selected = p.customEndscreen.folderPlaylistId === pl.id;
-        plSelect.appendChild(o);
-      }
-    } else if (p.customEndscreen.folderPlaylistId) {
-      const o = document.createElement('option');
-      o.value = p.customEndscreen.folderPlaylistId;
-      o.textContent = p.customEndscreen.folderPlaylistTitle || p.customEndscreen.folderPlaylistId;
-      o.selected = true;
-      plSelect.appendChild(o);
-    }
-    plSelect.addEventListener('change', () => {
-      const found = userPlaylistsCache?.find((x) => x.id === plSelect.value);
-      updatePlayerSettings({
-        customEndscreen: {
-          ...p.customEndscreen,
-          folderPlaylistId: plSelect.value,
-          folderPlaylistTitle: found?.title ?? '',
+  if (profileCtx.folderId) {
+    const saveFolderBtn = el(
+      'button',
+      'ytc-ps-action-btn',
+      `フォルダ「${profileCtx.folderName}」に保存`,
+    );
+    saveFolderBtn.type = 'button';
+    saveFolderBtn.addEventListener('click', () => {
+      void buildProfileFromCurrentState('folder', profileCtx.folderId, latestSettings).then(
+        (nextProfile) => {
+          const others = p.autoProfiles.filter(
+            (item) => !(item.targetType === 'folder' && item.targetId === profileCtx.folderId),
+          );
+          updatePlayerSettings({ autoProfiles: [...others, nextProfile] });
         },
-      });
+      );
     });
-    plWrap.appendChild(plSelect);
-    grid.appendChild(plWrap);
-
-    body.appendChild(grid);
-    bodyWrap.appendChild(details);
+    profBtns.appendChild(saveFolderBtn);
   }
 
-  // 5. SponsorBlock
-  {
-    const { details, body } = createSection('sponsorBlock', 'SponsorBlock', p.sponsorBlock.enabled);
-    body.appendChild(
-      createToggleRow(
-        'SponsorBlock を有効にする',
-        'スポンサー・イントロ等をスキップ／ミュートします。',
-        p.sponsorBlock.enabled,
-        (next) => updatePlayerSettings({ sponsorBlock: { ...p.sponsorBlock, enabled: next } }),
-      ),
-    );
-    body.appendChild(
-      createToggleRow(
-        'スキップ通知トーストを表示',
-        '自動スキップ時に「元に戻す」通知を表示します。',
-        p.sponsorBlock.showNotice,
-        (next) => updatePlayerSettings({ sponsorBlock: { ...p.sponsorBlock, showNotice: next } }),
-      ),
-    );
-    body.appendChild(
-      createToggleRow(
-        'シークバー上に色バーを表示',
-        '対象区間を再生バー上に色分け表示します。',
-        p.sponsorBlock.showBarOverlay,
-        (next) => updatePlayerSettings({ sponsorBlock: { ...p.sponsorBlock, showBarOverlay: next } }),
-      ),
-    );
-
-    const sbGrid = el('div', 'ytc-player-grid');
-    const sbKeys = Object.keys(SPONSORBLOCK_CATEGORY_META) as SponsorBlockCategory[];
-    for (const cat of sbKeys) {
-      const meta = SPONSORBLOCK_CATEGORY_META[cat];
-      const field = el('label', 'ytc-player-field');
-      const lbl = el('span', 'ytc-player-field-label ytc-sb-field-label');
-      const dot = el('span', 'ytc-sb-dot');
-      dot.style.backgroundColor = meta.color;
-      lbl.append(dot, document.createTextNode(meta.label));
-
-      const select = document.createElement('select');
-      select.className = 'ytc-ps-select';
-      for (const opt of [
-        { value: 'skip', label: '自動スキップ' },
-        { value: 'manual', label: '手動ボタン' },
-        { value: 'mute', label: 'ミュート' },
-        { value: 'ignore', label: '無視' },
-      ] as const) {
-        const o = document.createElement('option');
-        o.value = opt.value;
-        o.textContent = opt.label;
-        o.selected = p.sponsorBlock.categories[cat] === opt.value;
-        select.appendChild(o);
-      }
-      select.addEventListener('change', () => {
-        updatePlayerSettings({
-          sponsorBlock: {
-            ...p.sponsorBlock,
-            categories: {
-              ...p.sponsorBlock.categories,
-              [cat]: select.value as SponsorBlockAction,
-            },
-          },
-        });
-      });
-
-      field.append(lbl, select);
-      sbGrid.appendChild(field);
-    }
-    body.appendChild(sbGrid);
-    bodyWrap.appendChild(details);
-  }
-
-  // 6. スクロール追従ミニプレイヤー
-  {
-    const { details, body } = createSection('miniPlayer', 'スクロール追従ミニプレイヤー', p.miniPlayer.enabled);
-    body.appendChild(
-      createToggleRow(
-        'ミニプレイヤーを自動表示',
-        '下にスクロールするとカスタムミニプレイヤーを表示します。',
-        p.miniPlayer.enabled,
-        (next) => updatePlayerSettings({ miniPlayer: { ...p.miniPlayer, enabled: next } }),
-      ),
-    );
-    const mpGrid = el('div', 'ytc-player-grid');
-    const cornerWrap = el('label', 'ytc-player-field');
-    cornerWrap.appendChild(el('span', 'ytc-player-field-label', '初期配置隅'));
-    const cornerSelect = document.createElement('select');
-    cornerSelect.className = 'ytc-ps-select';
-    for (const opt of [
-      { value: 'bottom-right', label: '右下' },
-      { value: 'bottom-left', label: '左下' },
-      { value: 'top-right', label: '右上' },
-      { value: 'top-left', label: '左上' },
-    ] as const) {
-      const o = document.createElement('option');
-      o.value = opt.value;
-      o.textContent = opt.label;
-      o.selected = p.miniPlayer.corner === opt.value;
-      cornerSelect.appendChild(o);
-    }
-    cornerSelect.addEventListener('change', () => {
+  if (profileCtx.matchedProfile) {
+    const delBtn = el('button', 'ytc-ps-action-btn is-danger', '解除');
+    delBtn.type = 'button';
+    const mpId = profileCtx.matchedProfile.id;
+    delBtn.addEventListener('click', () => {
       updatePlayerSettings({
-        miniPlayer: { ...p.miniPlayer, corner: cornerSelect.value as MiniPlayerCorner },
+        autoProfiles: p.autoProfiles.filter((item) => item.id !== mpId),
       });
     });
-    cornerWrap.appendChild(cornerSelect);
-    mpGrid.appendChild(cornerWrap);
+    profBtns.appendChild(delBtn);
+  }
 
-    const widthWrap = el('label', 'ytc-player-field');
-    const widthLabel = el('span', 'ytc-player-field-label', `横幅: ${p.miniPlayer.width}px`);
-    const widthRange = document.createElement('input');
-    widthRange.type = 'range';
-    widthRange.min = '280';
-    widthRange.max = '560';
-    widthRange.step = '16';
-    widthRange.value = String(p.miniPlayer.width);
-    widthRange.addEventListener('input', () => {
-      widthLabel.textContent = `横幅: ${widthRange.value}px`;
+  profBox.appendChild(profBtns);
+  body.appendChild(profBox);
+
+  // フラットなクイックトグルリスト
+  const list = el('div', 'ytc-qm-list');
+
+  // 1. 透明フロートコメント
+  list.appendChild(
+    createQuickToggleRow('透明フロートコメント', p.floatComments.enabled, (checked) => {
+      updatePlayerSettings({ floatComments: { ...p.floatComments, enabled: checked } });
+    }),
+  );
+  if (p.floatComments.enabled) {
+    const subRow = el('div', 'ytc-qm-sub-row');
+    const sizeLbl = el('span', 'ytc-qm-sub-label', `文字 ${p.floatComments.fontSize}px`);
+    const sizeSlider = document.createElement('input');
+    sizeSlider.type = 'range';
+    sizeSlider.min = '10';
+    sizeSlider.max = '24';
+    sizeSlider.value = String(p.floatComments.fontSize);
+    sizeSlider.className = 'ytc-qm-slider';
+    sizeSlider.addEventListener('input', () => {
+      sizeLbl.textContent = `文字 ${sizeSlider.value}px`;
     });
-    widthRange.addEventListener('change', () => {
+    sizeSlider.addEventListener('change', () => {
       updatePlayerSettings({
-        miniPlayer: { ...p.miniPlayer, width: Number(widthRange.value) },
+        floatComments: { ...p.floatComments, fontSize: Number(sizeSlider.value) || 14 },
       });
     });
-    widthWrap.append(widthLabel, widthRange);
-    mpGrid.appendChild(widthWrap);
 
-    body.appendChild(mpGrid);
-    bodyWrap.appendChild(details);
+    const speedLbl = el('span', 'ytc-qm-sub-label', `速度 ${p.floatComments.scrollSpeed.toFixed(1)}`);
+    const speedSlider = document.createElement('input');
+    speedSlider.type = 'range';
+    speedSlider.min = '0';
+    speedSlider.max = '3';
+    speedSlider.step = '0.5';
+    speedSlider.value = String(p.floatComments.scrollSpeed);
+    speedSlider.className = 'ytc-qm-slider';
+    speedSlider.addEventListener('input', () => {
+      speedLbl.textContent = `速度 ${Number(speedSlider.value).toFixed(1)}`;
+    });
+    speedSlider.addEventListener('change', () => {
+      updatePlayerSettings({
+        floatComments: { ...p.floatComments, scrollSpeed: Number(speedSlider.value) },
+      });
+    });
+    subRow.append(sizeLbl, sizeSlider, speedLbl, speedSlider);
+    list.appendChild(subRow);
   }
 
-  // 7. 視聴管理・リマインダー
-  {
-    const anyReminder = p.bedtimeReminder.enabled || p.breakReminder.enabled;
-    const { details, body } = createSection('reminders', '視聴管理・リマインダー', anyReminder);
-
-    body.appendChild(
-      createToggleRow(
-        '就寝時間リマインダー',
-        '指定時間帯に動画を一時停止してお知らせします。',
-        p.bedtimeReminder.enabled,
-        (next) => updatePlayerSettings({ bedtimeReminder: { ...p.bedtimeReminder, enabled: next } }),
-      ),
-    );
-    const bedGrid = el('div', 'ytc-player-grid');
-    const startWrap = el('label', 'ytc-player-field');
-    startWrap.appendChild(el('span', 'ytc-player-field-label', '開始時刻'));
-    const startInput = document.createElement('input');
-    startInput.type = 'time';
-    startInput.className = 'ytc-ps-input';
-    startInput.value = p.bedtimeReminder.startTime;
-    startInput.addEventListener('change', () => {
-      if (startInput.value) {
-        updatePlayerSettings({ bedtimeReminder: { ...p.bedtimeReminder, startTime: startInput.value } });
-      }
+  // 2. 音声エンハンサー
+  list.appendChild(
+    createQuickToggleRow('音声エンハンサー', p.audioEnhancer.enabled, (checked) => {
+      if (checked) resumeAudioEnhancer();
+      const nextAe = { ...p.audioEnhancer, enabled: checked };
+      updatePlayerSettings({ audioEnhancer: nextAe });
+      updateAudioEnhancer(currentVideoId, nextAe, profileCtx.channelId);
+    }),
+  );
+  if (p.audioEnhancer.enabled) {
+    const aeSub = el('div', 'ytc-qm-sub-row');
+    const nightLabel = el('label', 'ytc-qm-inline-check');
+    const nightCb = document.createElement('input');
+    nightCb.type = 'checkbox';
+    nightCb.checked = p.audioEnhancer.nightMode;
+    nightCb.addEventListener('change', () => {
+      const nextAe = { ...p.audioEnhancer, nightMode: nightCb.checked };
+      updatePlayerSettings({ audioEnhancer: nextAe });
+      updateAudioEnhancer(currentVideoId, nextAe, profileCtx.channelId);
     });
-    startWrap.appendChild(startInput);
-    bedGrid.appendChild(startWrap);
+    nightLabel.append(nightCb, el('span', '', 'ナイトモード'));
 
-    const endTimeWrap = el('label', 'ytc-player-field');
-    endTimeWrap.appendChild(el('span', 'ytc-player-field-label', '終了時刻'));
-    const endInput = document.createElement('input');
-    endInput.type = 'time';
-    endInput.className = 'ytc-ps-input';
-    endInput.value = p.bedtimeReminder.endTime;
-    endInput.addEventListener('change', () => {
-      if (endInput.value) {
-        updatePlayerSettings({ bedtimeReminder: { ...p.bedtimeReminder, endTime: endInput.value } });
-      }
+    const boostLbl = el('span', 'ytc-qm-sub-label', `ブースト ${p.audioEnhancer.boostPercent}%`);
+    const boostSlider = document.createElement('input');
+    boostSlider.type = 'range';
+    boostSlider.min = '100';
+    boostSlider.max = '300';
+    boostSlider.step = '10';
+    boostSlider.value = String(p.audioEnhancer.boostPercent);
+    boostSlider.className = 'ytc-qm-slider';
+    boostSlider.addEventListener('input', () => {
+      boostLbl.textContent = `ブースト ${boostSlider.value}%`;
     });
-    endTimeWrap.appendChild(endInput);
-    bedGrid.appendChild(endTimeWrap);
-    body.appendChild(bedGrid);
-
-    body.appendChild(
-      createToggleRow(
-        '休憩リマインダー',
-        '連続再生時間に達すると休憩を促します。',
-        p.breakReminder.enabled,
-        (next) => updatePlayerSettings({ breakReminder: { ...p.breakReminder, enabled: next } }),
-      ),
-    );
-    const breakGrid = el('div', 'ytc-player-grid');
-    const intervalWrap = el('label', 'ytc-player-field');
-    intervalWrap.appendChild(el('span', 'ytc-player-field-label', '連続再生時間（分）'));
-    const intervalInput = document.createElement('input');
-    intervalInput.type = 'number';
-    intervalInput.min = '5';
-    intervalInput.max = '240';
-    intervalInput.step = '5';
-    intervalInput.className = 'ytc-ps-input';
-    intervalInput.value = String(p.breakReminder.intervalMinutes);
-    intervalInput.addEventListener('change', () => {
-      const val = Math.min(240, Math.max(5, Math.round(Number(intervalInput.value) || 60)));
-      updatePlayerSettings({ breakReminder: { ...p.breakReminder, intervalMinutes: val } });
+    boostSlider.addEventListener('change', () => {
+      const nextAe = { ...p.audioEnhancer, boostPercent: Number(boostSlider.value) || 100 };
+      updatePlayerSettings({ audioEnhancer: nextAe });
+      updateAudioEnhancer(currentVideoId, nextAe, profileCtx.channelId);
     });
-    intervalWrap.appendChild(intervalInput);
-    breakGrid.appendChild(intervalWrap);
-    body.appendChild(breakGrid);
-
-    bodyWrap.appendChild(details);
+    aeSub.append(nightLabel, boostLbl, boostSlider);
+    list.appendChild(aeSub);
   }
 
-  popupEl.appendChild(bodyWrap);
-  bodyWrap.scrollTop = prevScrollTop;
+  // 3. SponsorBlock
+  list.appendChild(
+    createQuickToggleRow('SponsorBlock 自動スキップ', p.sponsorBlock.enabled, (checked) => {
+      updatePlayerSettings({ sponsorBlock: { ...p.sponsorBlock, enabled: checked } });
+    }),
+  );
+
+  // 4. スクロール追従ミニプレイヤー
+  list.appendChild(
+    createQuickToggleRow('スクロール追従ミニプレイヤー', p.miniPlayer.enabled, (checked) => {
+      updatePlayerSettings({ miniPlayer: { ...p.miniPlayer, enabled: checked } });
+    }),
+  );
+
+  // 5. タイムスタンプ＆チャプター
+  list.appendChild(
+    createQuickToggleRow('タイムスタンプ＆チャプター抽出', p.timestampsEnabled, (checked) => {
+      updatePlayerSettings({ timestampsEnabled: checked });
+    }),
+  );
+
+  body.appendChild(list);
+
+  // フッター（全詳細設定モーダルを開く）
+  const footer = el('div', 'ytc-qm-footer');
+  const openAllBtn = el('button', 'ytc-qm-open-all-btn', 'すべてのプレイヤー詳細設定を開く');
+  openAllBtn.type = 'button';
+  openAllBtn.addEventListener('click', () => {
+    closePopup();
+    openSettingsModal('player');
+  });
+  footer.appendChild(openAllBtn);
+
+  popupEl.append(body, footer);
 }
 
 /**
@@ -625,8 +376,8 @@ function ensureToolbarButton(): HTMLButtonElement | null {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = `ytp-button ${SETTINGS_BTN_CLASS}`;
-  btn.title = 'KubeDeck プレイヤー設定';
-  btn.setAttribute('aria-label', 'KubeDeck プレイヤー設定');
+  btn.title = 'KubeDeck クイック設定';
+  btn.setAttribute('aria-label', 'KubeDeck クイック設定');
   btn.innerHTML =
     '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<line x1="4" y1="6" x2="20" y2="6"></line>' +
@@ -642,12 +393,8 @@ function ensureToolbarButton(): HTMLButtonElement | null {
     togglePopup();
   });
 
-  // 表示順: コメント＆チャプター → 外国語日本語 → ツール
-  const subBtn = rightControls.querySelector('.ytc-sub-lang-btn');
   const tsBtn = rightControls.querySelector('.ytc-ts-btn');
-  if (subBtn) {
-    rightControls.insertBefore(btn, subBtn.nextSibling);
-  } else if (tsBtn) {
+  if (tsBtn) {
     rightControls.insertBefore(btn, tsBtn.nextSibling);
   } else {
     rightControls.insertBefore(btn, rightControls.firstChild);
@@ -683,7 +430,6 @@ function openPopup(): void {
 
   const popup = document.createElement('div');
   popup.className = SETTINGS_POPUP_CLASS;
-  // プレイヤーのクリック・スクロール・キーボード操作との競合を防止
   popup.addEventListener('click', (e) => e.stopPropagation());
   popup.addEventListener('dblclick', (e) => e.stopPropagation());
   popup.addEventListener('mousedown', (e) => e.stopPropagation());
@@ -703,7 +449,6 @@ function openPopup(): void {
   toolbarBtn?.classList.add('is-active');
 
   renderPopupContent();
-  void loadPlaylistsIfNeeded();
 
   outsideClickHandler = (e: MouseEvent) => {
     const target = e.target as Node | null;
@@ -729,7 +474,7 @@ function togglePopup(): void {
 }
 
 /**
- * 視聴ページのプレイヤー設定ツールボタンおよびポップアップを更新する
+ * 視聴ページのクイック設定ボタンおよびポップアップを更新する
  */
 export function updatePlayerSettingsPanel(
   videoId: string,
@@ -763,7 +508,18 @@ export function updatePlayerSettingsPanel(
 }
 
 /**
- * プレイヤー設定ツールをリセット・非表示化する
+ * プロファイル状態変化など外部からポップアップ再描画を要求する
+ */
+export function refreshPlayerSettingsPanel(): void {
+  if (!popupOpen) return;
+  const nextSig = buildRenderSignature(latestSettings);
+  if (nextSig !== lastRenderedSignature) {
+    renderPopupContent();
+  }
+}
+
+/**
+ * クイック設定ボタンをリセット・非表示化する
  */
 export function resetPlayerSettingsPanel(): void {
   currentVideoId = '';

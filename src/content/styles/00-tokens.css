@@ -1,0 +1,458 @@
+/* ============================================================
+ * KubeDeck 共通デザイントークン & 統合 UI コンポーネントスタイル
+ * YouTube 標準のライト / ダークテーマ変数に自動調和させる
+ * ============================================================ */
+
+:root {
+  --ytc-bg-surface: var(--yt-spec-base-background, #ffffff);
+  --ytc-bg-elevated: var(--yt-spec-menu-background, #ffffff);
+  --ytc-bg-subtle: rgba(0, 0, 0, 0.05);
+  --ytc-bg-hover: rgba(0, 0, 0, 0.09);
+  --ytc-border: var(--yt-spec-10-percent-layer, rgba(0, 0, 0, 0.12));
+  --ytc-text-primary: var(--yt-spec-text-primary, #0f0f0f);
+  --ytc-text-secondary: var(--yt-spec-text-secondary, #606060);
+  --ytc-accent: #065fd4;
+  --ytc-accent-bg: rgba(6, 95, 212, 0.1);
+  --ytc-radius-sm: 8px;
+  --ytc-radius-md: 12px;
+  --ytc-radius-pill: 999px;
+  --ytc-shadow-sm: 0 4px 16px rgba(0, 0, 0, 0.12);
+}
+
+html[dark] {
+  --ytc-bg-surface: var(--yt-spec-base-background, #0f0f0f);
+  --ytc-bg-elevated: var(--yt-spec-menu-background, #212121);
+  --ytc-bg-subtle: rgba(255, 255, 255, 0.08);
+  --ytc-bg-hover: rgba(255, 255, 255, 0.14);
+  --ytc-border: var(--yt-spec-10-percent-layer, rgba(255, 255, 255, 0.14));
+  --ytc-text-primary: var(--yt-spec-text-primary, #f1f1f1);
+  --ytc-text-secondary: var(--yt-spec-text-secondary, #aaaaaa);
+  --ytc-accent: #3ea6ff;
+  --ytc-accent-bg: rgba(62, 166, 255, 0.16);
+  --ytc-shadow-sm: 0 8px 28px rgba(0, 0, 0, 0.52);
+}
+
+/* --- 登録チャンネル画面 共通上部タブバー --- */
+.ytc-sub-hub-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 12px;
+  margin: 0 0 16px;
+  border-bottom: 1px solid var(--ytc-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ytc-sub-hub-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.ytc-sub-hub-tab {
+  appearance: none;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--ytc-radius-pill);
+  background: var(--ytc-bg-subtle);
+  color: var(--ytc-text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.ytc-sub-hub-tab:hover {
+  background: var(--ytc-bg-hover);
+}
+
+.ytc-sub-hub-tab.is-active {
+  background: var(--ytc-text-primary);
+  color: var(--ytc-bg-surface);
+  font-weight: 600;
+}
+
+.ytc-sff-schedule-host #ytc-sub-weekly-view {
+  padding: 0 0 48px;
+}
+
+/* --- 統合ツールバー（左: スマートフォルダ / 右: 並び替え・表示/フィルタ） --- */
+.ytc-chip-tools {
+  justify-content: space-between !important;
+  gap: 10px !important;
+  height: auto !important;
+  min-height: 36px !important;
+  padding-top: 6px !important;
+  padding-bottom: 4px !important;
+}
+
+.ytc-home-other-chips,
+.ytc-account-subs-btn,
+#ytc-resume-watch-modal,
+.ytc-sub-lang-btn,
+.ytc-dpip-btn {
+  display: none !important;
+}
+
+/* フィルタポップオーバー内の列数ステッパー行は 01-grid-and-tagbar.css で管理 */
+
+/* --- おまかせ・消化キュー統合モーダルのモード切替タブ --- */
+.ytc-rp-mode-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 10px 20px 0;
+  border-bottom: 1px solid var(--ytc-border);
+}
+
+.ytc-rp-mode-tab {
+  appearance: none;
+  padding: 8px 14px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ytc-text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.ytc-rp-mode-tab:hover {
+  color: var(--ytc-text-primary);
+}
+
+.ytc-rp-mode-tab.is-active {
+  color: var(--ytc-accent);
+  border-bottom-color: var(--ytc-accent);
+}
+
+/* --- プレイヤー右下 クイック設定メニュー（スリム版） --- */
+.ytc-qm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px !important;
+}
+
+.ytc-qm-action-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 6px;
+}
+
+.ytc-qm-action-btn {
+  appearance: none;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: var(--ytc-radius-sm);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f1f1f1;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ytc-qm-action-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.ytc-qm-action-btn.is-active {
+  border-color: #3ea6ff;
+  background: rgba(62, 166, 255, 0.24);
+  color: #d6ecff;
+}
+
+.ytc-qm-profile-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--ytc-radius-sm);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.ytc-qm-profile-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.ytc-qm-profile-label {
+  color: #aaaaaa;
+}
+
+.ytc-qm-profile-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ytc-qm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ytc-qm-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  cursor: pointer;
+  font-size: 12px;
+  color: #f1f1f1;
+}
+
+.ytc-qm-toggle-row:last-child {
+  border-bottom: none;
+}
+
+.ytc-qm-sub-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 8px 8px;
+  font-size: 11px;
+  color: #bbbbbb;
+}
+
+.ytc-qm-sub-label {
+  white-space: nowrap;
+}
+
+.ytc-qm-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.ytc-qm-slider {
+  width: 72px;
+  accent-color: #3ea6ff;
+}
+
+.ytc-qm-footer {
+  padding: 8px 14px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.ytc-qm-open-all-btn {
+  appearance: none;
+  width: 100%;
+  height: 32px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: var(--ytc-radius-sm);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f1f1f1;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ytc-qm-open-all-btn:hover {
+  background: rgba(62, 166, 255, 0.22);
+  border-color: #3ea6ff;
+}
+
+/* --- 設定モーダル5タブ 共通拡張（折りたたみカード・サブタブ・シンプルリスト） --- */
+.ytc-modal-details-card {
+  padding: 0 !important;
+  overflow: hidden;
+}
+
+.ytc-modal-details-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: background-color 0.15s ease;
+}
+
+.ytc-modal-details-summary:hover {
+  background: var(--ytc-bg-subtle);
+}
+
+.ytc-modal-details-summary::-webkit-details-marker {
+  display: none;
+}
+
+.ytc-modal-details-summary .ytc-modal-card-title {
+  margin: 0;
+}
+
+.ytc-modal-details-chevron {
+  color: var(--ytc-text-secondary);
+  font-size: 15px;
+  line-height: 1;
+  transition: transform 0.15s ease;
+}
+
+.ytc-modal-details-card[open] .ytc-modal-details-chevron {
+  transform: rotate(180deg);
+}
+
+.ytc-modal-details-body {
+  padding: 0 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ytc-modal-subtabs {
+  display: flex;
+  gap: 6px;
+  padding-bottom: 4px;
+}
+
+.ytc-modal-subtab-btn {
+  appearance: none;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--ytc-border);
+  border-radius: var(--ytc-radius-pill);
+  background: transparent;
+  color: var(--ytc-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ytc-modal-subtab-btn.is-active {
+  background: var(--ytc-text-primary);
+  color: var(--ytc-bg-surface);
+  border-color: var(--ytc-text-primary);
+}
+
+.ytc-modal-subblock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ytc-border);
+}
+
+.ytc-modal-plain-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ytc-text-primary);
+}
+
+.ytc-modal-plain-list.is-muted {
+  color: var(--ytc-text-secondary);
+}
+
+.ytc-modal-tag-main {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ytc-modal-tag-pin,
+.ytc-modal-tag-action {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: var(--ytc-text-secondary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  border-radius: 6px;
+  text-decoration: none;
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.ytc-modal-tag-pin.is-pinned {
+  color: #f59e0b;
+}
+
+.ytc-modal-tag-action:hover,
+.ytc-modal-tag-pin:hover {
+  background: var(--ytc-bg-hover);
+  color: var(--ytc-text-primary);
+}
+
+.ytc-modal-tag-action.is-danger:hover {
+  color: #ef4444;
+}
+
+.ytc-modal-tag-name {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ytc-text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ytc-modal-tag-count {
+  font-size: 11px;
+  color: var(--ytc-text-secondary);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.ytc-modal-tag-videos {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-left: 24px;
+}
+
+.ytc-modal-tag-video-link {
+  font-size: 12px;
+  color: var(--ytc-accent);
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ytc-modal-tag-video-link:hover {
+  text-decoration: underline;
+}
+
+/* --- 各カスタム画面のボタン形状・ヘッダー統一（すっきり化） --- */
+.ytc-sf-btn,
+.ytc-sff-btn,
+.ytc-sw-refresh-btn,
+.ytc-deck-btn {
+  border-radius: var(--ytc-radius-pill) !important;
+  font-weight: 500 !important;
+}
+
+.ytc-sf-topbar {
+  padding-top: 8px !important;
+}

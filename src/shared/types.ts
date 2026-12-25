@@ -39,6 +39,8 @@ export interface FeedFilterSettings {
   hideMixes: boolean;
   /** メンバー限定動画を非表示にする */
   hideMembersOnly: boolean;
+  /** ホーム画面で適用中のスマートフォルダID（null の場合は未適用） */
+  activeSmartFolderId: string | null;
   /** NGキーワード（動画タイトル部分一致） */
   mutedKeywords: string[];
   /** NGチャンネル名（チャンネル名部分一致） */
@@ -57,6 +59,7 @@ export const DEFAULT_FEED_FILTER: FeedFilterSettings = {
   hideShortsShelf: false,
   hideMixes: false,
   hideMembersOnly: false,
+  activeSmartFolderId: null,
   mutedKeywords: [],
   mutedChannels: [],
 };
@@ -207,6 +210,211 @@ export type SponsorBlockAction = 'skip' | 'manual' | 'mute' | 'ignore';
 /** スクロール追従ミニプレイヤーの配置隅 */
 export type MiniPlayerCorner = 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
 
+/** ランダム再生フィルタプリセット */
+export interface RandomPlayFilter {
+  id: string;
+  name: string;
+  folderIds: string[];
+  includeWatchLater?: boolean;
+  unwatchedOnly: boolean;
+  minDurationSec?: number;
+  maxDurationSec?: number;
+  publishedWithinDays?: number;
+  excludeShorts: boolean;
+  excludeLive: boolean;
+}
+
+/** ダイジェストキュープリセット */
+export interface DigestQueuePreset {
+  id: string;
+  name: string;
+  folderIds: string[];
+  unwatchedOnly: boolean;
+  publishedWithinHours: number;
+  maxItems: number;
+  sortOrder: 'newest' | 'oldest' | 'folderOrder' | 'shuffle';
+  excludeShorts: boolean;
+}
+
+/** チャンネル／フォルダ別 プレイヤー自動プロファイル */
+export interface PlayerAutoProfile {
+  id: string;
+  targetType: 'channel' | 'folder';
+  targetId: string;
+  playbackRate?: number;
+  preferredQuality?: string;
+  subtitleMode?: 'inherit' | 'on' | 'off' | 'autoTranslate';
+  subtitleLang?: string;
+  autoTranslateDescription?: boolean;
+  audioGainOffsetDb?: number;
+}
+
+/** Web Audio API オーディオ拡張設定 */
+export interface AudioEnhancerSettings {
+  enabled: boolean;             // デフォルト false
+  nightMode: boolean;           // デフォルト false
+  normalizeEnabled: boolean;    // デフォルト true
+  boostPercent: number;         // 100〜300（デフォルト 100）
+  channelGainOffsets: Record<string, number>; // channelId -> dB (-12〜+12)
+}
+
+/** 初期オーディオ拡張設定 */
+export const DEFAULT_AUDIO_ENHANCER_SETTINGS: AudioEnhancerSettings = {
+  enabled: false,
+  nightMode: false,
+  normalizeEnabled: true,
+  boostPercent: 100,
+  channelGainOffsets: {},
+};
+
+/** チャンネル別視聴統計 */
+export interface ChannelWatchStat {
+  channelId: string;
+  channelTitle: string;
+  lastWatchedAt: number;
+  totalWatchSec: number;
+  videoCount: number;
+  completedCount: number;
+}
+
+/** 視聴統計ストア（端末ローカル専用） */
+export interface WatchStatsStore {
+  monthly: Record<string, Record<string, ChannelWatchStat>>; // "YYYY-MM" -> channelId
+  hourlyWatchSec: Record<string, number>;                    // "0".."23"
+  channelLastWatched: Record<string, number>;                // channelId -> epoch ms
+}
+
+/** 初期視聴統計ストア */
+export const DEFAULT_WATCH_STATS_STORE: WatchStatsStore = {
+  monthly: {},
+  hourlyWatchSec: {},
+  channelLastWatched: {},
+};
+
+/** AI フォルダ分類提案設定 */
+export interface AiFolderSuggestSettings {
+  enabled: boolean;             // デフォルト false
+  provider: 'ollama' | 'openaiCompatible' | 'gemini';
+  endpointUrl: string;          // デフォルト "http://localhost:11434/api/chat"
+  model: string;                // 例: "qwen2.5:14b"
+  apiKey?: string;              // ローカル専用（Drive同期から必ず除外）
+  maxVideosPerChannel: number;  // デフォルト 3
+}
+
+/** 初期 AI フォルダ分類提案設定 */
+export const DEFAULT_AI_FOLDER_SUGGEST_SETTINGS: AiFolderSuggestSettings = {
+  enabled: false,
+  provider: 'ollama',
+  endpointUrl: 'http://localhost:11434/api/chat',
+  model: 'qwen2.5:14b',
+  maxVideosPerChannel: 3,
+};
+
+/** 長尺動画の続きから再生（視聴中リスト）1件 */
+export interface ResumeWatchEntry {
+  videoId: string;
+  title: string;
+  channelId: string;
+  channelTitle: string;
+  thumbnailUrl: string;
+  currentTimeSec: number;
+  durationSec: number;
+  updatedAt: number;
+  pinned?: boolean;
+}
+
+/** 視聴中リスト（続きから再生）設定 */
+export interface ResumeWatchSettings {
+  enabled: boolean;             // デフォルト true
+  minDurationSec: number;       // デフォルト 1800（30分）
+  targetFolderIds: string[];    // 尺に関係なく自動記録するフォルダID
+  completionThreshold: number;  // デフォルト 0.85
+  autoSeekOnOpen: boolean;      // デフォルト true
+  maxEntries: number;           // デフォルト 50
+}
+
+export const DEFAULT_RESUME_WATCH_SETTINGS: ResumeWatchSettings = {
+  enabled: true,
+  minDurationSec: 1800,
+  targetFolderIds: [],
+  completionThreshold: 0.85,
+  autoSeekOnOpen: true,
+  maxEntries: 50,
+};
+
+/** シリーズ動画の次パート自動検知設定 */
+export interface NextPartDetectorSettings {
+  enabled: boolean;                    // デフォルト true
+  showInCustomEndscreen: boolean;      // デフォルト true
+  autoPlayNextPart: boolean;           // デフォルト false
+  allowChannelSearchFallback: boolean; // デフォルト true
+}
+
+export const DEFAULT_NEXT_PART_DETECTOR_SETTINGS: NextPartDetectorSettings = {
+  enabled: true,
+  showInCustomEndscreen: true,
+  autoPlayNextPart: false,
+  allowChannelSearchFallback: true,
+};
+
+/** 検知された次パート動画情報 */
+export interface DetectedNextPart {
+  videoId: string;
+  title: string;
+  thumbnailUrl: string;
+  durationText?: string;
+  channelId: string;
+  detectedSeriesLabel: string;
+  confidence: number;
+}
+
+/** スマートフォルダのルール種別 */
+export type SmartFolderRuleType =
+  | 'topWatchedChannels'
+  | 'recentUploads'
+  | 'unwatchedLongVideos'
+  | 'tagOrKeyword'
+  | 'custom';
+
+/** スマートフォルダ定義 */
+export interface SmartFolderDefinition {
+  id: string;
+  name: string;
+  icon: string;
+  enabled: boolean;
+  builtIn?: boolean;
+  ruleType: SmartFolderRuleType;
+  params: {
+    topChannelCount?: number;
+    statsRangeMonths?: number;
+    publishedWithinHours?: number;
+    minDurationSec?: number;
+    maxDurationSec?: number;
+    unwatchedOnly?: boolean;
+    excludeShorts?: boolean;
+    excludeLive?: boolean;
+    keywords?: string[];
+    sourceFolderIds?: string[];
+  };
+}
+
+/** Document Picture-in-Picture 設定 */
+export interface DocumentPipSettings {
+  enabled: boolean;                // デフォルト true
+  defaultWidth: number;            // デフォルト 480
+  defaultHeight: number;           // デフォルト 320
+  showFloatCommentsInPip: boolean; // デフォルト true
+  showControlsBar: boolean;        // デフォルト true
+}
+
+export const DEFAULT_DOCUMENT_PIP_SETTINGS: DocumentPipSettings = {
+  enabled: true,
+  defaultWidth: 480,
+  defaultHeight: 320,
+  showFloatCommentsInPip: true,
+  showControlsBar: true,
+};
+
 /**
  * YouTube プレイヤー拡張機能の設定
  */
@@ -282,6 +490,16 @@ export interface PlayerSettings {
     /** 連続再生時間しきい値（5〜240分） */
     intervalMinutes: number;
   };
+  /** オーディオ拡張設定（Web Audio API） */
+  audioEnhancer: AudioEnhancerSettings;
+  /** チャンネル／フォルダ別プレイヤー自動プロファイル一覧 */
+  autoProfiles: PlayerAutoProfile[];
+  /** 長尺動画の続きから再生（視聴中リスト）設定 */
+  resumeWatch: ResumeWatchSettings;
+  /** シリーズ動画の次パート自動検知設定 */
+  nextPartDetector: NextPartDetectorSettings;
+  /** Document Picture-in-Picture 設定 */
+  documentPip: DocumentPipSettings;
 }
 
 /**
@@ -336,6 +554,17 @@ export const DEFAULT_PLAYER_SETTINGS: PlayerSettings = {
     enabled: false,
     intervalMinutes: 60,
   },
+  audioEnhancer: {
+    ...DEFAULT_AUDIO_ENHANCER_SETTINGS,
+    channelGainOffsets: {},
+  },
+  autoProfiles: [],
+  resumeWatch: {
+    ...DEFAULT_RESUME_WATCH_SETTINGS,
+    targetFolderIds: [],
+  },
+  nextPartDetector: { ...DEFAULT_NEXT_PART_DETECTOR_SETTINGS },
+  documentPip: { ...DEFAULT_DOCUMENT_PIP_SETTINGS },
 };
 
 /**
@@ -374,6 +603,14 @@ export interface ExtensionSettings {
   hideCreateButton: boolean;
   /** YouTube プレイヤー拡張機能の設定 */
   player: PlayerSettings;
+  /** ランダム再生フィルタプリセット一覧 */
+  randomPlayFilters: RandomPlayFilter[];
+  /** ダイジェストキュープリセット一覧 */
+  digestQueuePresets: DigestQueuePreset[];
+  /** AI フォルダ分類提案設定（apiKey は Drive 同期から除外） */
+  aiFolderSuggest: AiFolderSuggestSettings;
+  /** スマートフォルダ（動的自動フォルダ）定義一覧 */
+  smartFolders: SmartFolderDefinition[];
 }
 
 /**
@@ -407,5 +644,20 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
     miniPlayer: { ...DEFAULT_PLAYER_SETTINGS.miniPlayer },
     bedtimeReminder: { ...DEFAULT_PLAYER_SETTINGS.bedtimeReminder },
     breakReminder: { ...DEFAULT_PLAYER_SETTINGS.breakReminder },
+    audioEnhancer: {
+      ...DEFAULT_AUDIO_ENHANCER_SETTINGS,
+      channelGainOffsets: {},
+    },
+    autoProfiles: [],
+    resumeWatch: {
+      ...DEFAULT_RESUME_WATCH_SETTINGS,
+      targetFolderIds: [],
+    },
+    nextPartDetector: { ...DEFAULT_NEXT_PART_DETECTOR_SETTINGS },
+    documentPip: { ...DEFAULT_DOCUMENT_PIP_SETTINGS },
   },
+  randomPlayFilters: [],
+  digestQueuePresets: [],
+  aiFolderSuggest: { ...DEFAULT_AI_FOLDER_SUGGEST_SETTINGS },
+  smartFolders: [],
 };

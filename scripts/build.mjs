@@ -1,11 +1,40 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import react from '@vitejs/plugin-react';
 import { build } from 'vite';
 import { writeAllIcons } from './generate-icons.mjs';
 
 const rootDir = process.cwd();
 const distDir = path.resolve(rootDir, 'dist');
+
+const CONTENT_CSS_FILES = [
+  '00-tokens.css',
+  '01-grid-and-tagbar.css',
+  '02-sidebar-and-menus.css',
+  '03-playlists-and-thumbs.css',
+  '04-subscriptions-hub.css',
+  '05-player.css',
+  '06-modals.css',
+];
+
+/**
+ * Content Script 用 CSS を結合またはコピーして dist/content.css に出力する
+ */
+function buildContentCss() {
+  const stylesDir = path.resolve(rootDir, 'src/content/styles');
+  const outPath = path.resolve(distDir, 'content.css');
+  if (fs.existsSync(stylesDir)) {
+    const combined = CONTENT_CSS_FILES.map((name) => {
+      const filePath = path.resolve(stylesDir, name);
+      if (!fs.existsSync(filePath)) {
+        throw new Error(`CSS 分割ファイルが見つかりません: ${filePath}`);
+      }
+      return fs.readFileSync(filePath, 'utf8');
+    }).join('\n\n');
+    fs.writeFileSync(outPath, combined, 'utf8');
+    return;
+  }
+  fs.copyFileSync(path.resolve(rootDir, 'src/content/content.css'), outPath);
+}
 
 async function runBuild() {
   // 0. 出力先ディレクトリ（dist/）を初期化
@@ -71,11 +100,8 @@ async function runBuild() {
     },
   });
 
-  // 5. Content Script 用 CSS を dist/content.css へコピー
-  fs.copyFileSync(
-    path.resolve(rootDir, 'src/content/content.css'),
-    path.resolve(distDir, 'content.css'),
-  );
+  // 5. Content Script 用 CSS を dist/content.css へ出力
+  buildContentCss();
 
   // 6. Background Service Worker を単一 ES モジュールとして dist/background.js へビルド
   await build({
@@ -96,39 +122,6 @@ async function runBuild() {
       },
     },
   });
-
-  // 7. Options 画面（Google Drive 同期設定）を dist/options.js / options.html / options.css へビルド・コピー
-  await build({
-    root: rootDir,
-    publicDir: false,
-    plugins: [react()],
-    define: {
-      'process.env.NODE_ENV': JSON.stringify('production'),
-    },
-    build: {
-      outDir: distDir,
-      emptyOutDir: false,
-      lib: {
-        entry: path.resolve(rootDir, 'src/options/index.tsx'),
-        formats: ['es'],
-        fileName: () => 'options.js',
-      },
-      rollupOptions: {
-        output: {
-          inlineDynamicImports: true,
-        },
-      },
-    },
-  });
-
-  fs.copyFileSync(
-    path.resolve(rootDir, 'public/options.html'),
-    path.resolve(distDir, 'options.html'),
-  );
-  fs.copyFileSync(
-    path.resolve(rootDir, 'src/options/options.css'),
-    path.resolve(distDir, 'options.css'),
-  );
 
   console.log('Chrome拡張機能のビルドが完了しました: dist/');
 }

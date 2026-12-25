@@ -8,6 +8,8 @@ import {
   SubscriptionFolder,
   SubscriptionFolderSettings,
 } from '../shared/types';
+import { openAiFolderSuggestModal } from './aiFolderSuggestModal';
+import { renderChannelAuditView } from './channelAuditView';
 import { closePlaylistDeck } from './playlistDeck';
 import { closeSettingsModal } from './settingsModal';
 import { SubscriptionChannelPreviewController } from './subscriptionChannelPreview';
@@ -18,6 +20,7 @@ import {
 } from './subscriptionsFetcher';
 
 const SUB_FOLDERS_PAGE_ID = 'ytc-sub-folders-page';
+let folderPageViewMode: 'folders' | 'audit' = 'folders';
 
 const CHEVRON_DOWN_SVG = `
   <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
@@ -1090,6 +1093,26 @@ function renderPage(): void {
     window.dispatchEvent(new CustomEvent('ytc-open-folder-feed', { detail: selectedView }));
   });
 
+  const auditToggleBtn = document.createElement('button');
+  auditToggleBtn.type = 'button';
+  auditToggleBtn.className = `ytc-sf-btn${folderPageViewMode === 'audit' ? ' is-primary' : ''}`;
+  auditToggleBtn.textContent =
+    folderPageViewMode === 'audit' ? 'フォルダ整理に戻る' : '棚卸しアシスタント';
+  auditToggleBtn.addEventListener('click', () => {
+    folderPageViewMode = folderPageViewMode === 'audit' ? 'folders' : 'audit';
+    renderPage();
+  });
+
+  const aiSuggestBtn = document.createElement('button');
+  aiSuggestBtn.type = 'button';
+  aiSuggestBtn.className = 'ytc-sf-btn';
+  aiSuggestBtn.textContent = 'AIでフォルダ提案';
+  aiSuggestBtn.addEventListener('click', () => {
+    if (latestSettings && latestUpdateCallback) {
+      openAiFolderSuggestModal(channelsCache, latestSettings, latestUpdateCallback);
+    }
+  });
+
   const autoSyncLabel = document.createElement('label');
   autoSyncLabel.className = 'ytc-sf-check-label';
   const autoSyncCheck = document.createElement('input');
@@ -1139,7 +1162,15 @@ function renderPage(): void {
     void syncWithYouTubeSubscriptions(true);
   });
 
-  topControls.append(openFeedBtn, autoSyncLabel, removeLabel, applyPresetBtn, syncBtn);
+  topControls.append(
+    openFeedBtn,
+    auditToggleBtn,
+    aiSuggestBtn,
+    autoSyncLabel,
+    removeLabel,
+    applyPresetBtn,
+    syncBtn,
+  );
   topbar.append(titleWrap, topControls);
   page.appendChild(topbar);
 
@@ -1148,6 +1179,16 @@ function renderPage(): void {
     banner.className = `ytc-sf-banner is-${syncMessage.kind}`;
     banner.textContent = syncMessage.text;
     page.appendChild(banner);
+  }
+
+  if (folderPageViewMode === 'audit') {
+    const auditHost = document.createElement('div');
+    auditHost.className = 'ytc-audit-host';
+    page.appendChild(auditHost);
+    if (latestSettings && latestUpdateCallback) {
+      renderChannelAuditView(auditHost, channelsCache, latestSettings, latestUpdateCallback);
+    }
+    return;
   }
 
   // 2. 2ペイン・ワークスペース
@@ -1631,6 +1672,7 @@ export function openSubscriptionFoldersPage(): void {
 export function closeSubscriptionFoldersPage(): void {
   if (!pageOpen && !document.documentElement.dataset.ytcSubFoldersOpen) return;
   pageOpen = false;
+  folderPageViewMode = 'folders';
   clearSearchDebounceTimer();
   channelPreview.close();
   activeDrag = null;

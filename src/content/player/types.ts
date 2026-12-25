@@ -22,6 +22,14 @@ export interface PlayerVideoMeta {
   chapters: PlayerTimestampItem[];
   /** 広告再生中か */
   isAdPlaying: boolean;
+  /** チャンネルID（例: "UC..."） */
+  channelId: string;
+  /** チャンネル名 */
+  channelTitle: string;
+  /** 現在の再生画質（例: "hd1080"） */
+  currentQuality: string;
+  /** 利用可能な再生画質レベル一覧 */
+  availableQualities: string[];
 }
 
 /** 字幕状態 */
@@ -46,7 +54,9 @@ export type PlayerBridgeAction =
   | 'getCaptionState'
   | 'setSubtitlesOff'
   | 'setSubtitlesJapanese'
+  | 'setSubtitlesLanguage'
   | 'toggleSubtitles'
+  | 'setPlaybackQuality'
   | 'fetchComments';
 
 /** Content -> MAIN ブリッジリクエスト */
@@ -55,6 +65,12 @@ export interface PlayerBridgeRequest {
   requestId: string;
   action: PlayerBridgeAction;
   videoId?: string;
+  /** 画質設定（例: "hd1080", "hd720", "auto"） */
+  quality?: string;
+  /** 字幕言語コード（例: "ja", "en"） */
+  languageCode?: string;
+  /** 自動翻訳を使用するか */
+  autoTranslate?: boolean;
 }
 
 /** MAIN -> Content ブリッジレスポンス */

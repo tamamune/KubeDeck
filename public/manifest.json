@@ -9,12 +9,15 @@
     "https://www.googleapis.com/*",
     "https://oauth2.googleapis.com/*",
     "https://translate.googleapis.com/*",
-    "https://sponsor.ajay.app/*"
+    "https://sponsor.ajay.app/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*",
+    "https://generativelanguage.googleapis.com/*"
   ],
-  "options_ui": {
-    "page": "options.html",
-    "open_in_tab": true
-  },
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
   "action": {
     "default_title": "拡張機能をリロード（YouTubeも再読み込み）",
     "default_icon": {

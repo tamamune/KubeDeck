@@ -8,11 +8,22 @@ import {
   SyncStatusSnapshot,
 } from '../shared/syncTypes';
 import {
+  filterRecentWatchStats,
   loadDriveSyncState,
+  loadResumeCompletedVideoIds,
+  loadResumeWatchList,
   loadSettings,
+  loadWatchStats,
+  mergeResumeWatchDataSafely,
+  mergeWatchStatsSafely,
   patchDriveSyncState,
+  restoreLocalSecretsAfterSync,
+  saveResumeCompletedVideoIds,
+  saveResumeWatchList,
   saveSettings,
+  saveWatchStats,
   SETTINGS_STORAGE_KEY,
+  stripLocalSecretsForSync,
 } from '../shared/storage';
 import {
   clearCachedAccessToken,
@@ -163,8 +174,18 @@ export async function pushToDrive(interactive = true): Promise<SyncMessageRespon
       schemaVersion: DRIVE_SYNC_SCHEMA_VERSION,
       app: 'KubeDeck',
       updatedAt: currentState.localUpdatedAt > 0 ? currentState.localUpdatedAt : now,
-      settings,
+      settings: stripLocalSecretsForSync(settings),
     };
+    const [resumeWatchList, resumeCompletedVideoIds] = await Promise.all([
+      loadResumeWatchList(settings.player.resumeWatch.maxEntries),
+      loadResumeCompletedVideoIds(),
+    ]);
+    envelope.resumeWatchList = resumeWatchList;
+    envelope.resumeCompletedVideoIds = resumeCompletedVideoIds;
+    if (currentState.syncWatchStats) {
+      const stats = await loadWatchStats();
+      envelope.watchStats = filterRecentWatchStats(stats, 12);
+    }
 
     const meta = await withValidToken(
       currentState.customClientId,
@@ -255,7 +276,33 @@ export async function pullFromDrive(interactive = true): Promise<SyncMessageResp
 
     isApplyingRemote = true;
     try {
-      await saveSettings(result.envelope.settings, { fromRemote: true });
+      const localSettings = await loadSettings();
+      await saveSettings(
+        restoreLocalSecretsAfterSync(result.envelope.settings, localSettings),
+        { fromRemote: true },
+      );
+      if (currentState.syncWatchStats && result.envelope.watchStats) {
+        const localStats = await loadWatchStats();
+        await saveWatchStats(mergeWatchStatsSafely(localStats, result.envelope.watchStats));
+      }
+      if (result.envelope.resumeWatchList || result.envelope.resumeCompletedVideoIds) {
+        const maxEntries = localSettings.player.resumeWatch.maxEntries;
+        const [localList, localCompleted] = await Promise.all([
+          loadResumeWatchList(maxEntries),
+          loadResumeCompletedVideoIds(),
+        ]);
+        const mergedResume = mergeResumeWatchDataSafely(
+          localList,
+          localCompleted,
+          result.envelope.resumeWatchList ?? [],
+          result.envelope.resumeCompletedVideoIds ?? {},
+          maxEntries,
+        );
+        await Promise.all([
+          saveResumeWatchList(mergedResume.list, maxEntries),
+          saveResumeCompletedVideoIds(mergedResume.completedIds),
+        ]);
+      }
     } finally {
       // storage.onChanged イベントが非同期に届く可能性を考慮して少し遅らせて解除する
       setTimeout(() => {
@@ -435,7 +482,33 @@ export async function syncNow(interactive = true): Promise<SyncMessageResponse> 
     if (remoteUpdatedAt > localUpdatedAt) {
       isApplyingRemote = true;
       try {
-        await saveSettings(remote.envelope.settings, { fromRemote: true });
+        const localSettings = await loadSettings();
+        await saveSettings(
+          restoreLocalSecretsAfterSync(remote.envelope.settings, localSettings),
+          { fromRemote: true },
+        );
+        if (currentState.syncWatchStats && remote.envelope.watchStats) {
+          const localStats = await loadWatchStats();
+          await saveWatchStats(mergeWatchStatsSafely(localStats, remote.envelope.watchStats));
+        }
+        if (remote.envelope.resumeWatchList || remote.envelope.resumeCompletedVideoIds) {
+          const maxEntries = localSettings.player.resumeWatch.maxEntries;
+          const [localList, localCompleted] = await Promise.all([
+            loadResumeWatchList(maxEntries),
+            loadResumeCompletedVideoIds(),
+          ]);
+          const mergedResume = mergeResumeWatchDataSafely(
+            localList,
+            localCompleted,
+            remote.envelope.resumeWatchList ?? [],
+            remote.envelope.resumeCompletedVideoIds ?? {},
+            maxEntries,
+          );
+          await Promise.all([
+            saveResumeWatchList(mergedResume.list, maxEntries),
+            saveResumeCompletedVideoIds(mergedResume.completedIds),
+          ]);
+        }
       } finally {
         setTimeout(() => {
           isApplyingRemote = false;

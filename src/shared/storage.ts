@@ -4,15 +4,26 @@ import {
   DriveSyncStatus,
 } from './syncTypes';
 import {
+  AiFolderSuggestSettings,
+  AudioEnhancerSettings,
+  ChannelWatchStat,
   CollectedTagEntry,
   CollectedTagVideo,
   CustomNotificationSettings,
+  DEFAULT_AI_FOLDER_SUGGEST_SETTINGS,
+  DEFAULT_AUDIO_ENHANCER_SETTINGS,
   DEFAULT_CUSTOM_NOTIFICATIONS,
+  DEFAULT_DOCUMENT_PIP_SETTINGS,
   DEFAULT_FEED_FILTER,
+  DEFAULT_NEXT_PART_DETECTOR_SETTINGS,
   DEFAULT_PLAYER_SETTINGS,
+  DEFAULT_RESUME_WATCH_SETTINGS,
   DEFAULT_SETTINGS,
   DEFAULT_SUBSCRIPTION_FOLDERS,
   DEFAULT_TAG_COLLECTION,
+  DEFAULT_WATCH_STATS_STORE,
+  DigestQueuePreset,
+  DocumentPipSettings,
   ExtensionSettings,
   FeedFilterSettings,
   FloatCommentEndBehavior,
@@ -20,7 +31,14 @@ import {
   HomeSortMode,
   LiveFilterMode,
   MiniPlayerCorner,
+  NextPartDetectorSettings,
+  PlayerAutoProfile,
   PlayerSettings,
+  RandomPlayFilter,
+  ResumeWatchEntry,
+  ResumeWatchSettings,
+  SmartFolderDefinition,
+  SmartFolderRuleType,
   SponsorBlockAction,
   SponsorBlockCategory,
   SubscriptionFilterMode,
@@ -29,6 +47,7 @@ import {
   TAG_COLLECTION_MAX_LIMITS,
   TagCollectionMaxLimit,
   TagCollectionSettings,
+  WatchStatsStore,
 } from './types';
 
 const VALID_SORT_MODES: ReadonlySet<HomeSortMode> = new Set([
@@ -422,6 +441,456 @@ function normalizeTimeHHMM(value: unknown, fallback: string): string {
   return trimmed;
 }
 
+const VALID_SUBTITLE_MODES: ReadonlySet<string> = new Set([
+  'inherit',
+  'on',
+  'off',
+  'autoTranslate',
+]);
+
+const VALID_DIGEST_SORT_ORDERS: ReadonlySet<string> = new Set([
+  'newest',
+  'oldest',
+  'folderOrder',
+  'shuffle',
+]);
+
+const VALID_AI_PROVIDERS: ReadonlySet<string> = new Set([
+  'ollama',
+  'openaiCompatible',
+  'gemini',
+]);
+
+/**
+ * オーディオ拡張設定を正規化する
+ */
+export function mergeAudioEnhancerSettings(raw: unknown): AudioEnhancerSettings {
+  const def = DEFAULT_AUDIO_ENHANCER_SETTINGS;
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const offsets: Record<string, number> = {};
+  if (obj.channelGainOffsets && typeof obj.channelGainOffsets === 'object' && !Array.isArray(obj.channelGainOffsets)) {
+    for (const [k, v] of Object.entries(obj.channelGainOffsets as Record<string, unknown>)) {
+      const chId = k.trim();
+      if (!chId || typeof v !== 'number' || !Number.isFinite(v)) continue;
+      offsets[chId] = Math.round(clampNumber(v, -12, 12, 0) * 10) / 10;
+    }
+  }
+  return {
+    enabled: typeof obj.enabled === 'boolean' ? obj.enabled : def.enabled,
+    nightMode: typeof obj.nightMode === 'boolean' ? obj.nightMode : def.nightMode,
+    normalizeEnabled:
+      typeof obj.normalizeEnabled === 'boolean' ? obj.normalizeEnabled : def.normalizeEnabled,
+    boostPercent: Math.round(clampNumber(obj.boostPercent, 100, 300, def.boostPercent)),
+    channelGainOffsets: offsets,
+  };
+}
+
+/**
+ * プレイヤー自動プロファイル一覧を正規化する
+ */
+export function mergePlayerAutoProfiles(raw: unknown): PlayerAutoProfile[] {
+  if (!Array.isArray(raw)) return [];
+  const result: PlayerAutoProfile[] = [];
+  const seenTargets = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const targetType = obj.targetType === 'channel' || obj.targetType === 'folder' ? obj.targetType : null;
+    const targetId = typeof obj.targetId === 'string' ? obj.targetId.trim() : '';
+    if (!targetType || !targetId) continue;
+    const targetKey = `${targetType}:${targetId}`;
+    if (seenTargets.has(targetKey)) continue;
+    seenTargets.add(targetKey);
+
+    const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : targetKey;
+    const profile: PlayerAutoProfile = { id, targetType, targetId };
+    if (typeof obj.playbackRate === 'number' && Number.isFinite(obj.playbackRate)) {
+      profile.playbackRate = Math.round(clampNumber(obj.playbackRate, 0.25, 4, 1) * 100) / 100;
+    }
+    if (typeof obj.preferredQuality === 'string' && obj.preferredQuality.trim()) {
+      profile.preferredQuality = obj.preferredQuality.trim();
+    }
+    if (typeof obj.subtitleMode === 'string' && VALID_SUBTITLE_MODES.has(obj.subtitleMode)) {
+      profile.subtitleMode = obj.subtitleMode as PlayerAutoProfile['subtitleMode'];
+    }
+    if (typeof obj.subtitleLang === 'string' && obj.subtitleLang.trim()) {
+      profile.subtitleLang = obj.subtitleLang.trim().toLowerCase();
+    }
+    if (typeof obj.autoTranslateDescription === 'boolean') {
+      profile.autoTranslateDescription = obj.autoTranslateDescription;
+    }
+    if (typeof obj.audioGainOffsetDb === 'number' && Number.isFinite(obj.audioGainOffsetDb)) {
+      profile.audioGainOffsetDb = Math.round(clampNumber(obj.audioGainOffsetDb, -12, 12, 0) * 10) / 10;
+    }
+    result.push(profile);
+  }
+  return result;
+}
+
+/**
+ * ランダム再生フィルタ一覧を正規化する
+ */
+export function mergeRandomPlayFilters(raw: unknown): RandomPlayFilter[] {
+  if (!Array.isArray(raw)) return [];
+  const result: RandomPlayFilter[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    const filter: RandomPlayFilter = {
+      id,
+      name,
+      folderIds: normalizeStringList(obj.folderIds),
+      unwatchedOnly: Boolean(obj.unwatchedOnly),
+      excludeShorts: Boolean(obj.excludeShorts),
+      excludeLive: Boolean(obj.excludeLive),
+    };
+    if (typeof obj.includeWatchLater === 'boolean') filter.includeWatchLater = obj.includeWatchLater;
+    if (typeof obj.minDurationSec === 'number' && Number.isFinite(obj.minDurationSec) && obj.minDurationSec >= 0) {
+      filter.minDurationSec = Math.floor(obj.minDurationSec);
+    }
+    if (typeof obj.maxDurationSec === 'number' && Number.isFinite(obj.maxDurationSec) && obj.maxDurationSec >= 0) {
+      filter.maxDurationSec = Math.floor(obj.maxDurationSec);
+    }
+    if (
+      typeof obj.publishedWithinDays === 'number' &&
+      Number.isFinite(obj.publishedWithinDays) &&
+      obj.publishedWithinDays > 0
+    ) {
+      filter.publishedWithinDays = Math.floor(obj.publishedWithinDays);
+    }
+    result.push(filter);
+  }
+  return result;
+}
+
+/**
+ * ダイジェストキュープリセット一覧を正規化する
+ */
+export function mergeDigestQueuePresets(raw: unknown): DigestQueuePreset[] {
+  if (!Array.isArray(raw)) return [];
+  const result: DigestQueuePreset[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    result.push({
+      id,
+      name,
+      folderIds: normalizeStringList(obj.folderIds),
+      unwatchedOnly: Boolean(obj.unwatchedOnly),
+      publishedWithinHours: Math.round(clampNumber(obj.publishedWithinHours, 1, 24 * 365, 24)),
+      maxItems: Math.round(clampNumber(obj.maxItems, 1, 200, 20)),
+      sortOrder:
+        typeof obj.sortOrder === 'string' && VALID_DIGEST_SORT_ORDERS.has(obj.sortOrder)
+          ? (obj.sortOrder as DigestQueuePreset['sortOrder'])
+          : 'newest',
+      excludeShorts: typeof obj.excludeShorts === 'boolean' ? obj.excludeShorts : true,
+    });
+  }
+  return result;
+}
+
+/**
+ * AI フォルダ分類提案設定を正規化する
+ */
+export function mergeAiFolderSuggestSettings(raw: unknown): AiFolderSuggestSettings {
+  const def = DEFAULT_AI_FOLDER_SUGGEST_SETTINGS;
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const result: AiFolderSuggestSettings = {
+    enabled: typeof obj.enabled === 'boolean' ? obj.enabled : def.enabled,
+    provider:
+      typeof obj.provider === 'string' && VALID_AI_PROVIDERS.has(obj.provider)
+        ? (obj.provider as AiFolderSuggestSettings['provider'])
+        : def.provider,
+    endpointUrl:
+      typeof obj.endpointUrl === 'string' && obj.endpointUrl.trim()
+        ? obj.endpointUrl.trim()
+        : def.endpointUrl,
+    model: typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim() : def.model,
+    maxVideosPerChannel: Math.round(clampNumber(obj.maxVideosPerChannel, 1, 20, def.maxVideosPerChannel)),
+  };
+  if (typeof obj.apiKey === 'string' && obj.apiKey.trim()) {
+    result.apiKey = obj.apiKey.trim();
+  }
+  return result;
+}
+
+/**
+ * 視聴統計ストアを正規化する
+ */
+export function mergeWatchStatsStore(raw: unknown): WatchStatsStore {
+  if (!raw || typeof raw !== 'object') {
+    return { monthly: {}, hourlyWatchSec: {}, channelLastWatched: {} };
+  }
+  const obj = raw as Record<string, unknown>;
+
+  const monthly: Record<string, Record<string, ChannelWatchStat>> = {};
+  if (obj.monthly && typeof obj.monthly === 'object' && !Array.isArray(obj.monthly)) {
+    for (const [ym, chMap] of Object.entries(obj.monthly as Record<string, unknown>)) {
+      if (!/^\d{4}-\d{2}$/.test(ym) || !chMap || typeof chMap !== 'object' || Array.isArray(chMap)) {
+        continue;
+      }
+      const nextChMap: Record<string, ChannelWatchStat> = {};
+      for (const [chId, statRaw] of Object.entries(chMap as Record<string, unknown>)) {
+        if (!chId || !statRaw || typeof statRaw !== 'object') continue;
+        const s = statRaw as Record<string, unknown>;
+        nextChMap[chId] = {
+          channelId: typeof s.channelId === 'string' && s.channelId.trim() ? s.channelId.trim() : chId,
+          channelTitle: typeof s.channelTitle === 'string' ? s.channelTitle : '',
+          lastWatchedAt: typeof s.lastWatchedAt === 'number' && Number.isFinite(s.lastWatchedAt) ? s.lastWatchedAt : 0,
+          totalWatchSec:
+            typeof s.totalWatchSec === 'number' && Number.isFinite(s.totalWatchSec) && s.totalWatchSec > 0
+              ? Math.floor(s.totalWatchSec)
+              : 0,
+          videoCount:
+            typeof s.videoCount === 'number' && Number.isFinite(s.videoCount) && s.videoCount > 0
+              ? Math.floor(s.videoCount)
+              : 0,
+          completedCount:
+            typeof s.completedCount === 'number' && Number.isFinite(s.completedCount) && s.completedCount > 0
+              ? Math.floor(s.completedCount)
+              : 0,
+        };
+      }
+      if (Object.keys(nextChMap).length > 0) {
+        monthly[ym] = nextChMap;
+      }
+    }
+  }
+
+  const hourlyWatchSec: Record<string, number> = {};
+  if (obj.hourlyWatchSec && typeof obj.hourlyWatchSec === 'object' && !Array.isArray(obj.hourlyWatchSec)) {
+    for (const [hour, sec] of Object.entries(obj.hourlyWatchSec as Record<string, unknown>)) {
+      const h = Number(hour);
+      if (!Number.isInteger(h) || h < 0 || h > 23) continue;
+      if (typeof sec === 'number' && Number.isFinite(sec) && sec > 0) {
+        hourlyWatchSec[String(h)] = Math.floor(sec);
+      }
+    }
+  }
+
+  const channelLastWatched: Record<string, number> = {};
+  if (
+    obj.channelLastWatched &&
+    typeof obj.channelLastWatched === 'object' &&
+    !Array.isArray(obj.channelLastWatched)
+  ) {
+    for (const [chId, ts] of Object.entries(obj.channelLastWatched as Record<string, unknown>)) {
+      if (!chId || typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) continue;
+      channelLastWatched[chId] = Math.floor(ts);
+    }
+  }
+
+  return { monthly, hourlyWatchSec, channelLastWatched };
+}
+
+const VALID_SMART_FOLDER_RULES: ReadonlySet<SmartFolderRuleType> = new Set([
+  'topWatchedChannels',
+  'recentUploads',
+  'unwatchedLongVideos',
+  'tagOrKeyword',
+  'custom',
+]);
+
+/**
+ * 視聴中リスト（続きから再生）設定を正規化する
+ */
+export function mergeResumeWatchSettings(raw: unknown): ResumeWatchSettings {
+  const def = DEFAULT_RESUME_WATCH_SETTINGS;
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    enabled: typeof obj.enabled === 'boolean' ? obj.enabled : def.enabled,
+    minDurationSec: Math.round(clampNumber(obj.minDurationSec, 60, 36000, def.minDurationSec)),
+    targetFolderIds: normalizeStringList(obj.targetFolderIds),
+    completionThreshold: clampNumber(obj.completionThreshold, 0.5, 0.99, def.completionThreshold),
+    autoSeekOnOpen:
+      typeof obj.autoSeekOnOpen === 'boolean' ? obj.autoSeekOnOpen : def.autoSeekOnOpen,
+    maxEntries: Math.round(clampNumber(obj.maxEntries, 5, 200, def.maxEntries)),
+  };
+}
+
+/**
+ * 次パート自動検知設定を正規化する
+ */
+export function mergeNextPartDetectorSettings(raw: unknown): NextPartDetectorSettings {
+  const def = DEFAULT_NEXT_PART_DETECTOR_SETTINGS;
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    enabled: typeof obj.enabled === 'boolean' ? obj.enabled : def.enabled,
+    showInCustomEndscreen:
+      typeof obj.showInCustomEndscreen === 'boolean'
+        ? obj.showInCustomEndscreen
+        : def.showInCustomEndscreen,
+    autoPlayNextPart:
+      typeof obj.autoPlayNextPart === 'boolean' ? obj.autoPlayNextPart : def.autoPlayNextPart,
+    allowChannelSearchFallback:
+      typeof obj.allowChannelSearchFallback === 'boolean'
+        ? obj.allowChannelSearchFallback
+        : def.allowChannelSearchFallback,
+  };
+}
+
+/**
+ * Document PiP 設定を正規化する
+ */
+export function mergeDocumentPipSettings(raw: unknown): DocumentPipSettings {
+  const def = DEFAULT_DOCUMENT_PIP_SETTINGS;
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    enabled: typeof obj.enabled === 'boolean' ? obj.enabled : def.enabled,
+    defaultWidth: Math.round(clampNumber(obj.defaultWidth, 240, 1280, def.defaultWidth)),
+    defaultHeight: Math.round(clampNumber(obj.defaultHeight, 160, 960, def.defaultHeight)),
+    showFloatCommentsInPip:
+      typeof obj.showFloatCommentsInPip === 'boolean'
+        ? obj.showFloatCommentsInPip
+        : def.showFloatCommentsInPip,
+    showControlsBar:
+      typeof obj.showControlsBar === 'boolean' ? obj.showControlsBar : def.showControlsBar,
+  };
+}
+
+/**
+ * スマートフォルダ定義一覧を正規化する
+ */
+export function mergeSmartFolders(raw: unknown): SmartFolderDefinition[] {
+  if (!Array.isArray(raw)) return [];
+  const result: SmartFolderDefinition[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+    const ruleType =
+      typeof obj.ruleType === 'string' && VALID_SMART_FOLDER_RULES.has(obj.ruleType as SmartFolderRuleType)
+        ? (obj.ruleType as SmartFolderRuleType)
+        : null;
+    if (!id || !name || !ruleType || seen.has(id)) continue;
+    seen.add(id);
+
+    const p = obj.params && typeof obj.params === 'object' ? (obj.params as Record<string, unknown>) : {};
+    const params: SmartFolderDefinition['params'] = {};
+    if (typeof p.topChannelCount === 'number' && Number.isFinite(p.topChannelCount)) {
+      params.topChannelCount = Math.round(clampNumber(p.topChannelCount, 1, 100, 10));
+    }
+    if (typeof p.statsRangeMonths === 'number' && Number.isFinite(p.statsRangeMonths)) {
+      params.statsRangeMonths = Math.round(clampNumber(p.statsRangeMonths, 1, 36, 3));
+    }
+    if (typeof p.publishedWithinHours === 'number' && Number.isFinite(p.publishedWithinHours)) {
+      params.publishedWithinHours = Math.round(clampNumber(p.publishedWithinHours, 1, 8760, 48));
+    }
+    if (typeof p.minDurationSec === 'number' && Number.isFinite(p.minDurationSec) && p.minDurationSec >= 0) {
+      params.minDurationSec = Math.floor(p.minDurationSec);
+    }
+    if (typeof p.maxDurationSec === 'number' && Number.isFinite(p.maxDurationSec) && p.maxDurationSec >= 0) {
+      params.maxDurationSec = Math.floor(p.maxDurationSec);
+    }
+    if (typeof p.unwatchedOnly === 'boolean') params.unwatchedOnly = p.unwatchedOnly;
+    if (typeof p.excludeShorts === 'boolean') params.excludeShorts = p.excludeShorts;
+    if (typeof p.excludeLive === 'boolean') params.excludeLive = p.excludeLive;
+    if (Array.isArray(p.keywords)) params.keywords = normalizeStringList(p.keywords);
+    if (Array.isArray(p.sourceFolderIds)) params.sourceFolderIds = normalizeStringList(p.sourceFolderIds);
+
+    result.push({
+      id,
+      name,
+      icon: typeof obj.icon === 'string' && obj.icon.trim() ? obj.icon.trim() : '⚡',
+      enabled: typeof obj.enabled === 'boolean' ? obj.enabled : true,
+      builtIn: typeof obj.builtIn === 'boolean' ? obj.builtIn : undefined,
+      ruleType,
+      params,
+    });
+  }
+  return result;
+}
+
+/**
+ * 視聴中リストを正規化し、最大 maxEntries 件（ピン留め優先→更新日時新しい順）に整理する
+ */
+export function mergeResumeWatchList(raw: unknown, maxEntries = 50): ResumeWatchEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const byVideo = new Map<string, ResumeWatchEntry>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const videoId = typeof obj.videoId === 'string' ? obj.videoId.trim() : '';
+    if (!videoId) continue;
+    const entry: ResumeWatchEntry = {
+      videoId,
+      title: typeof obj.title === 'string' ? obj.title : videoId,
+      channelId: typeof obj.channelId === 'string' ? obj.channelId : '',
+      channelTitle: typeof obj.channelTitle === 'string' ? obj.channelTitle : '',
+      thumbnailUrl:
+        typeof obj.thumbnailUrl === 'string' && obj.thumbnailUrl
+          ? obj.thumbnailUrl
+          : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      currentTimeSec:
+        typeof obj.currentTimeSec === 'number' && Number.isFinite(obj.currentTimeSec) && obj.currentTimeSec >= 0
+          ? Math.floor(obj.currentTimeSec)
+          : 0,
+      durationSec:
+        typeof obj.durationSec === 'number' && Number.isFinite(obj.durationSec) && obj.durationSec > 0
+          ? Math.floor(obj.durationSec)
+          : 0,
+      updatedAt:
+        typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : Date.now(),
+    };
+    if (obj.pinned === true) entry.pinned = true;
+
+    const prev = byVideo.get(videoId);
+    if (!prev || entry.updatedAt >= prev.updatedAt) {
+      byVideo.set(videoId, entry);
+    }
+  }
+
+  const sorted = Array.from(byVideo.values()).sort((a, b) => {
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+    return b.updatedAt - a.updatedAt;
+  });
+  return sorted.slice(0, Math.max(1, maxEntries));
+}
+
+const MAX_RESUME_COMPLETED_IDS = 100;
+
+/**
+ * 視聴完了トゥームストーン辞書（videoId -> completedAt）を直近100件に正規化する
+ */
+export function mergeResumeCompletedVideoIds(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries = Object.entries(raw as Record<string, unknown>)
+    .filter(
+      (pair): pair is [string, number] =>
+        Boolean(pair[0].trim()) && typeof pair[1] === 'number' && Number.isFinite(pair[1]) && pair[1] > 0,
+    )
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MAX_RESUME_COMPLETED_IDS);
+
+  const result: Record<string, number> = {};
+  for (const [k, v] of entries) {
+    result[k.trim()] = Math.floor(v);
+  }
+  return result;
+}
+
+/**
+ * 視聴中リスト（続きから再生）のストレージ保存キー
+ */
+export const RESUME_WATCH_LIST_KEY = 'ytc_resume_watch_list';
+
+/**
+ * 視聴完了トゥームストーンのストレージ保存キー
+ */
+export const RESUME_COMPLETED_IDS_KEY = 'ytc_resume_completed_video_ids';
+
 /**
  * プレイヤー拡張機能の設定を正規化する
  */
@@ -505,6 +974,11 @@ export function mergePlayerSettings(raw: unknown): PlayerSettings {
         clampNumber(bk.intervalMinutes, 5, 240, def.breakReminder.intervalMinutes),
       ),
     },
+    audioEnhancer: mergeAudioEnhancerSettings(obj.audioEnhancer),
+    autoProfiles: mergePlayerAutoProfiles(obj.autoProfiles),
+    resumeWatch: mergeResumeWatchSettings(obj.resumeWatch),
+    nextPartDetector: mergeNextPartDetectorSettings(obj.nextPartDetector),
+    documentPip: mergeDocumentPipSettings(obj.documentPip),
   };
 }
 
@@ -551,6 +1025,10 @@ export function mergeFeedFilter(raw: unknown): FeedFilterSettings {
       typeof obj.hideMembersOnly === 'boolean'
         ? obj.hideMembersOnly
         : DEFAULT_FEED_FILTER.hideMembersOnly,
+    activeSmartFolderId:
+      typeof obj.activeSmartFolderId === 'string' && obj.activeSmartFolderId.trim() !== ''
+        ? obj.activeSmartFolderId
+        : null,
     mutedKeywords: normalizeStringList(obj.mutedKeywords),
     mutedChannels: normalizeStringList(obj.mutedChannels),
   };
@@ -564,6 +1042,9 @@ export const PENDING_RELOAD_TAB_KEY = 'ytc_pending_reload_tab_id';
 
 /** Google Drive 同期状態の保存キー（端末ローカル専用） */
 export const DRIVE_SYNC_STATE_KEY = 'ytc_drive_sync_state';
+
+/** 視聴統計ストアの保存キー（端末ローカル専用・Drive 同期対象外） */
+export const WATCH_STATS_STORAGE_KEY = 'ytc_watch_stats';
 
 /**
  * 設定保存時のオプション
@@ -688,6 +1169,10 @@ export function mergeSettings(raw: unknown): ExtensionSettings {
       ? obj.hideCreateButton
       : DEFAULT_SETTINGS.hideCreateButton;
   const player = mergePlayerSettings(obj.player);
+  const randomPlayFilters = mergeRandomPlayFilters(obj.randomPlayFilters);
+  const digestQueuePresets = mergeDigestQueuePresets(obj.digestQueuePresets);
+  const aiFolderSuggest = mergeAiFolderSuggestSettings(obj.aiFolderSuggest);
+  const smartFolders = mergeSmartFolders(obj.smartFolders);
 
   return {
     gridColumns,
@@ -706,6 +1191,10 @@ export function mergeSettings(raw: unknown): ExtensionSettings {
     customNotifications,
     hideCreateButton,
     player,
+    randomPlayFilters,
+    digestQueuePresets,
+    aiFolderSuggest,
+    smartFolders,
   };
 }
 
@@ -743,6 +1232,10 @@ export function mergeDriveSyncState(raw: unknown): DriveSyncState {
   return {
     enabled: typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_DRIVE_SYNC_STATE.enabled,
     autoSync: typeof obj.autoSync === 'boolean' ? obj.autoSync : DEFAULT_DRIVE_SYNC_STATE.autoSync,
+    syncWatchStats:
+      typeof obj.syncWatchStats === 'boolean'
+        ? obj.syncWatchStats
+        : DEFAULT_DRIVE_SYNC_STATE.syncWatchStats,
     customClientId:
       typeof obj.customClientId === 'string'
         ? obj.customClientId
@@ -829,6 +1322,355 @@ export function subscribeDriveSyncState(callback: (state: DriveSyncState) => voi
   };
   window.addEventListener('ytc-drive-sync-state-updated', handler);
   return () => window.removeEventListener('ytc-drive-sync-state-updated', handler);
+}
+
+/**
+ * Drive 同期アップロード前にローカル専用の秘密情報（API キー）を除外したコピーを返す
+ */
+export function stripLocalSecretsForSync(settings: ExtensionSettings): ExtensionSettings {
+  const { apiKey: _ignored, ...safeAi } = settings.aiFolderSuggest;
+  return {
+    ...settings,
+    aiFolderSuggest: safeAi,
+  };
+}
+
+/**
+ * Drive 同期復元時にローカル専用の秘密情報（API キー）を保持したコピーを返す
+ */
+export function restoreLocalSecretsAfterSync(
+  remoteSettings: ExtensionSettings,
+  localSettings: ExtensionSettings,
+): ExtensionSettings {
+  const merged = mergeSettings(remoteSettings);
+  const localApiKey = localSettings.aiFolderSuggest?.apiKey;
+  if (localApiKey) {
+    return {
+      ...merged,
+      aiFolderSuggest: {
+        ...merged.aiFolderSuggest,
+        apiKey: localApiKey,
+      },
+    };
+  }
+  const { apiKey: _ignored, ...safeAi } = merged.aiFolderSuggest;
+  return {
+    ...merged,
+    aiFolderSuggest: safeAi,
+  };
+}
+
+/**
+ * 視聴統計ストアを読み込む（端末ローカル専用）
+ */
+export async function loadWatchStats(): Promise<WatchStatsStore> {
+  if (hasChromeStorage()) {
+    const result = await chrome.storage.local.get(WATCH_STATS_STORAGE_KEY);
+    return mergeWatchStatsStore(result[WATCH_STATS_STORAGE_KEY]);
+  }
+  try {
+    const json = localStorage.getItem(WATCH_STATS_STORAGE_KEY);
+    return mergeWatchStatsStore(json ? JSON.parse(json) : undefined);
+  } catch {
+    return {
+      monthly: { ...DEFAULT_WATCH_STATS_STORE.monthly },
+      hourlyWatchSec: { ...DEFAULT_WATCH_STATS_STORE.hourlyWatchSec },
+      channelLastWatched: { ...DEFAULT_WATCH_STATS_STORE.channelLastWatched },
+    };
+  }
+}
+
+/**
+ * 視聴統計ストアを保存する（端末ローカル専用）
+ */
+export async function saveWatchStats(store: WatchStatsStore): Promise<void> {
+  const normalized = mergeWatchStatsStore(store);
+  if (hasChromeStorage()) {
+    await chrome.storage.local.set({ [WATCH_STATS_STORAGE_KEY]: normalized });
+    return;
+  }
+  try {
+    localStorage.setItem(WATCH_STATS_STORAGE_KEY, JSON.stringify(normalized));
+  } catch {
+    // 無視
+  }
+}
+
+/**
+ * 視聴統計から直近 N ヶ月分のみを抽出して返す（同期サイズ抑制用）
+ */
+export function filterRecentWatchStats(store: WatchStatsStore, months = 12): WatchStatsStore {
+  const now = new Date();
+  const allowedMonths = new Set<string>();
+  for (let i = 0; i < months; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    allowedMonths.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+  }
+  const monthly: WatchStatsStore['monthly'] = {};
+  for (const [ym, chMap] of Object.entries(store.monthly)) {
+    if (allowedMonths.has(ym)) {
+      monthly[ym] = chMap;
+    }
+  }
+  return {
+    monthly,
+    hourlyWatchSec: { ...store.hourlyWatchSec },
+    channelLastWatched: { ...store.channelLastWatched },
+  };
+}
+
+/**
+ * ローカルとリモートの視聴統計を単純上書きせず、各指標の大きい方を採用して安全にマージする
+ */
+export function mergeWatchStatsSafely(
+  local: WatchStatsStore,
+  remote: WatchStatsStore,
+): WatchStatsStore {
+  const monthly: WatchStatsStore['monthly'] = {};
+  const allMonths = new Set([...Object.keys(local.monthly), ...Object.keys(remote.monthly)]);
+
+  for (const ym of allMonths) {
+    const lMap = local.monthly[ym] ?? {};
+    const rMap = remote.monthly[ym] ?? {};
+    const allChIds = new Set([...Object.keys(lMap), ...Object.keys(rMap)]);
+    const mergedChMap: Record<string, ChannelWatchStat> = {};
+
+    for (const chId of allChIds) {
+      const l = lMap[chId];
+      const r = rMap[chId];
+      if (l && r) {
+        mergedChMap[chId] = {
+          channelId: chId,
+          channelTitle:
+            l.lastWatchedAt >= r.lastWatchedAt
+              ? l.channelTitle || r.channelTitle
+              : r.channelTitle || l.channelTitle,
+          lastWatchedAt: Math.max(l.lastWatchedAt, r.lastWatchedAt),
+          totalWatchSec: Math.max(l.totalWatchSec, r.totalWatchSec),
+          videoCount: Math.max(l.videoCount, r.videoCount),
+          completedCount: Math.max(l.completedCount, r.completedCount),
+        };
+      } else {
+        const single = l ?? r!;
+        mergedChMap[chId] = { ...single };
+      }
+    }
+    if (Object.keys(mergedChMap).length > 0) {
+      monthly[ym] = mergedChMap;
+    }
+  }
+
+  const hourlyWatchSec: Record<string, number> = {};
+  const allHours = new Set([
+    ...Object.keys(local.hourlyWatchSec),
+    ...Object.keys(remote.hourlyWatchSec),
+  ]);
+  for (const h of allHours) {
+    hourlyWatchSec[h] = Math.max(local.hourlyWatchSec[h] ?? 0, remote.hourlyWatchSec[h] ?? 0);
+  }
+
+  const channelLastWatched: Record<string, number> = {};
+  const allLastCh = new Set([
+    ...Object.keys(local.channelLastWatched),
+    ...Object.keys(remote.channelLastWatched),
+  ]);
+  for (const chId of allLastCh) {
+    channelLastWatched[chId] = Math.max(
+      local.channelLastWatched[chId] ?? 0,
+      remote.channelLastWatched[chId] ?? 0,
+    );
+  }
+
+  return mergeWatchStatsStore({ monthly, hourlyWatchSec, channelLastWatched });
+}
+
+/**
+ * 視聴統計ストアを差分更新して保存後のデータを返す
+ */
+export async function updateWatchStats(
+  updater: (current: WatchStatsStore) => WatchStatsStore,
+): Promise<WatchStatsStore> {
+  const current = await loadWatchStats();
+  const next = mergeWatchStatsStore(updater(current));
+  await saveWatchStats(next);
+  return next;
+}
+
+/**
+ * 視聴中リストを読み込む
+ */
+export async function loadResumeWatchList(maxEntries = 50): Promise<ResumeWatchEntry[]> {
+  if (hasChromeStorage()) {
+    const result = await chrome.storage.local.get(RESUME_WATCH_LIST_KEY);
+    return mergeResumeWatchList(result[RESUME_WATCH_LIST_KEY], maxEntries);
+  }
+  try {
+    const json = localStorage.getItem(RESUME_WATCH_LIST_KEY);
+    return mergeResumeWatchList(json ? JSON.parse(json) : undefined, maxEntries);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 視聴中リストを保存する
+ */
+export async function saveResumeWatchList(
+  entries: ResumeWatchEntry[],
+  maxEntries = 50,
+): Promise<ResumeWatchEntry[]> {
+  const normalized = mergeResumeWatchList(entries, maxEntries);
+  if (hasChromeStorage()) {
+    await chrome.storage.local.set({ [RESUME_WATCH_LIST_KEY]: normalized });
+    return normalized;
+  }
+  try {
+    localStorage.setItem(RESUME_WATCH_LIST_KEY, JSON.stringify(normalized));
+    window.dispatchEvent(new CustomEvent('ytc-resume-watch-updated', { detail: normalized }));
+  } catch {
+    // 無視
+  }
+  return normalized;
+}
+
+/**
+ * 視聴中リストの変更を購読し、解除関数を返す
+ */
+export function subscribeResumeWatchList(
+  callback: (entries: ResumeWatchEntry[]) => void,
+): () => void {
+  if (hasChromeStorage()) {
+    const listener = (
+      changes: { [key: string]: chrome.storage.StorageChange },
+      areaName: string,
+    ) => {
+      if (areaName === 'local' && changes[RESUME_WATCH_LIST_KEY]) {
+        callback(mergeResumeWatchList(changes[RESUME_WATCH_LIST_KEY].newValue));
+      }
+    };
+    chrome.storage.onChanged.addListener(listener);
+    return () => chrome.storage.onChanged.removeListener(listener);
+  }
+  const handler = (event: Event) => {
+    const customEvent = event as CustomEvent<ResumeWatchEntry[]>;
+    callback(mergeResumeWatchList(customEvent.detail));
+  };
+  window.addEventListener('ytc-resume-watch-updated', handler);
+  return () => window.removeEventListener('ytc-resume-watch-updated', handler);
+}
+
+/**
+ * 視聴完了トゥームストーンを読み込む
+ */
+export async function loadResumeCompletedVideoIds(): Promise<Record<string, number>> {
+  if (hasChromeStorage()) {
+    const result = await chrome.storage.local.get(RESUME_COMPLETED_IDS_KEY);
+    return mergeResumeCompletedVideoIds(result[RESUME_COMPLETED_IDS_KEY]);
+  }
+  try {
+    const json = localStorage.getItem(RESUME_COMPLETED_IDS_KEY);
+    return mergeResumeCompletedVideoIds(json ? JSON.parse(json) : undefined);
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * 視聴完了トゥームストーンを記録する（直近100件を保持）
+ */
+export async function recordResumeCompletedVideoId(videoId: string): Promise<void> {
+  const id = videoId.trim();
+  if (!id) return;
+  const current = await loadResumeCompletedVideoIds();
+  const next = mergeResumeCompletedVideoIds({ ...current, [id]: Date.now() });
+  if (hasChromeStorage()) {
+    await chrome.storage.local.set({ [RESUME_COMPLETED_IDS_KEY]: next });
+    return;
+  }
+  try {
+    localStorage.setItem(RESUME_COMPLETED_IDS_KEY, JSON.stringify(next));
+  } catch {
+    // 無視
+  }
+}
+
+/**
+ * 視聴完了トゥームストーン辞書をそのまま保存する
+ */
+export async function saveResumeCompletedVideoIds(
+  map: Record<string, number>,
+): Promise<Record<string, number>> {
+  const normalized = mergeResumeCompletedVideoIds(map);
+  if (hasChromeStorage()) {
+    await chrome.storage.local.set({ [RESUME_COMPLETED_IDS_KEY]: normalized });
+    return normalized;
+  }
+  try {
+    localStorage.setItem(RESUME_COMPLETED_IDS_KEY, JSON.stringify(normalized));
+  } catch {
+    // 無視
+  }
+  return normalized;
+}
+
+/**
+ * ローカルとリモートの視聴中リスト・完了トゥームストーンを安全に競合マージする
+ * - completedIds は同一 videoId で新しい完了時刻を採用（最新100件）
+ * - resumeWatchList は同一 videoId で updatedAt が新しい方を採用
+ * - ただし completedIds[videoId] > entry.updatedAt の動画は完走済みとして除外する
+ */
+export function mergeResumeWatchDataSafely(
+  localList: ResumeWatchEntry[],
+  localCompleted: Record<string, number>,
+  remoteList: ResumeWatchEntry[],
+  remoteCompleted: Record<string, number>,
+  maxEntries = 50,
+): { list: ResumeWatchEntry[]; completedIds: Record<string, number> } {
+  const mergedCompletedRaw: Record<string, number> = { ...localCompleted };
+  for (const [vid, ts] of Object.entries(remoteCompleted)) {
+    const prev = mergedCompletedRaw[vid] ?? 0;
+    if (ts > prev) mergedCompletedRaw[vid] = ts;
+  }
+  const completedIds = mergeResumeCompletedVideoIds(mergedCompletedRaw);
+
+  const byVideo = new Map<string, ResumeWatchEntry>();
+  for (const entry of [...localList, ...remoteList]) {
+    if (!entry?.videoId) continue;
+    const prev = byVideo.get(entry.videoId);
+    if (!prev || entry.updatedAt >= prev.updatedAt) {
+      byVideo.set(entry.videoId, { ...entry });
+    }
+  }
+
+  const filtered = Array.from(byVideo.values()).filter((entry) => {
+    const completedAt = completedIds[entry.videoId];
+    return !(completedAt && completedAt > entry.updatedAt);
+  });
+
+  return {
+    list: mergeResumeWatchList(filtered, maxEntries),
+    completedIds,
+  };
+}
+
+/**
+ * 視聴完了トゥームストーンから指定動画を取り除く（手動再ピン留め時など）
+ */
+export async function removeResumeCompletedVideoId(videoId: string): Promise<void> {
+  const id = videoId.trim();
+  if (!id) return;
+  const current = await loadResumeCompletedVideoIds();
+  if (!(id in current)) return;
+  delete current[id];
+  if (hasChromeStorage()) {
+    await chrome.storage.local.set({ [RESUME_COMPLETED_IDS_KEY]: current });
+    return;
+  }
+  try {
+    localStorage.setItem(RESUME_COMPLETED_IDS_KEY, JSON.stringify(current));
+  } catch {
+    // 無視
+  }
 }
 
 /**

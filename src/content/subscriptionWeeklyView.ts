@@ -1,5 +1,13 @@
-import { ExtensionSettings } from '../shared/types';
+import { ExtensionSettings, SmartFolderDefinition } from '../shared/types';
 import { applyDummyThumbnails } from './dummyThumbnails';
+import {
+  buildHomeSmartFolderContext,
+  ensureWatchStatsCacheForHome,
+  getEffectiveSmartFolders,
+  matchesHomeSmartFolder,
+  parseDurationSeconds,
+  WEEKLY_SUBS_SMART_FOLDER_ID,
+} from './smartFolders';
 import {
   fetchSubscriptionRecentVideos,
   SubscriptionVideoItem,
@@ -57,16 +65,43 @@ function dispatchTerminatePreview(): void {
 }
 
 /**
- * 登録チャンネル動画にフィルタ（ライブ・NGキーワード・NGチャンネル）を適用する
+ * 登録チャンネル動画にスマートフォルダ条件＋フィルタ（ライブ・NGキーワード・NGチャンネル）を適用する
  */
 function filterSubscriptionVideos(
   videos: SubscriptionVideoItem[],
   settings: ExtensionSettings,
+  activeSmartFolder: SmartFolderDefinition | null,
 ): SubscriptionVideoItem[] {
   const filter = settings.feedFilter;
+  const smartCtx =
+    activeSmartFolder && activeSmartFolder.id !== WEEKLY_SUBS_SMART_FOLDER_ID
+      ? buildHomeSmartFolderContext(activeSmartFolder, settings)
+      : null;
+  const sfOverrideLive = Boolean(activeSmartFolder?.params.excludeLive);
+
   return videos.filter((v) => {
-    if (filter.liveFilter === 'only' && !v.isLive) return false;
-    if (filter.liveFilter === 'exclude' && v.isLive) return false;
+    if (smartCtx) {
+      const matched = matchesHomeSmartFolder(
+        {
+          videoId: v.videoId,
+          title: v.title,
+          channel: v.channelName,
+          channelUrl: v.channelUrl || (v.channelId ? `/channel/${v.channelId}` : ''),
+          ageSeconds: v.ageSeconds,
+          durationSeconds: parseDurationSeconds(v.durationText),
+          isLive: v.isLive,
+          isWatched: typeof v.watchedPercent === 'number' && v.watchedPercent >= 20,
+          isShort: v.isShort,
+        },
+        smartCtx,
+      );
+      if (!matched) return false;
+    }
+
+    if (!sfOverrideLive) {
+      if (filter.liveFilter === 'only' && !v.isLive) return false;
+      if (filter.liveFilter === 'exclude' && v.isLive) return false;
+    }
 
     if (filter.mutedKeywords.length > 0 && v.title) {
       const lowerTitle = v.title.toLowerCase();
@@ -112,7 +147,11 @@ function groupVideosByDate(
 /**
  * 過去7日間タイムラインのDOMを描画する
  */
-function renderWeeklyView(container: HTMLElement, settings: ExtensionSettings): void {
+function renderWeeklyView(
+  container: HTMLElement,
+  settings: ExtensionSettings,
+  activeSmartFolder: SmartFolderDefinition | null,
+): void {
   disconnectLoadMoreObserver();
   container.innerHTML = '';
 
@@ -123,10 +162,15 @@ function renderWeeklyView(container: HTMLElement, settings: ExtensionSettings): 
   titleWrap.className = 'ytc-sw-title-wrap';
   const title = document.createElement('h2');
   title.className = 'ytc-sw-title';
-  title.textContent = '登録チャンネル（過去7日間）';
+  title.textContent =
+    activeSmartFolder && activeSmartFolder.id !== WEEKLY_SUBS_SMART_FOLDER_ID
+      ? `${activeSmartFolder.icon} ${activeSmartFolder.name}`
+      : '登録チャンネル（過去7日間）';
   titleWrap.appendChild(title);
 
-  const filtered = cachedVideos ? filterSubscriptionVideos(cachedVideos, settings) : [];
+  const filtered = cachedVideos
+    ? filterSubscriptionVideos(cachedVideos, settings, activeSmartFolder)
+    : [];
   if (cachedVideos) {
     const totalBadge = document.createElement('span');
     totalBadge.className = 'ytc-sw-count-badge';
@@ -312,7 +356,7 @@ function renderWeeklyView(container: HTMLElement, settings: ExtensionSettings): 
     const expandMore = () => {
       visibleDateCount += LOAD_MORE_DATES_STEP;
       const currentSettings = latestSettings ?? settings;
-      renderWeeklyView(container, currentSettings);
+      renderWeeklyView(container, currentSettings, activeSmartFolder);
     };
     moreBtn.addEventListener('click', expandMore);
 
@@ -347,9 +391,16 @@ async function loadAndRender(settings: ExtensionSettings, force = false): Promis
     visibleDateCount = INITIAL_VISIBLE_DATES;
   }
 
+  const getActiveSf = (s: ExtensionSettings): SmartFolderDefinition | null =>
+    s.feedFilter.activeSmartFolderId
+      ? getEffectiveSmartFolders(s).find(
+          (f) => f.id === s.feedFilter.activeSmartFolderId && f.enabled,
+        ) ?? null
+      : null;
+
   const container = document.getElementById(WEEKLY_VIEW_ID);
   if (container && !cachedVideos) {
-    renderWeeklyView(container, settings);
+    renderWeeklyView(container, settings, getActiveSf(settings));
   }
 
   try {
@@ -358,7 +409,8 @@ async function loadAndRender(settings: ExtensionSettings, force = false): Promis
       fetchingMore = !done;
       const currentContainer = document.getElementById(WEEKLY_VIEW_ID);
       if (currentContainer && document.documentElement.dataset.ytcSubWeeklyActive === 'true') {
-        renderWeeklyView(currentContainer, latestSettings ?? settings);
+        const s = latestSettings ?? settings;
+        renderWeeklyView(currentContainer, s, getActiveSf(s));
       }
     });
   } catch (err) {
@@ -369,7 +421,8 @@ async function loadAndRender(settings: ExtensionSettings, force = false): Promis
     fetchingMore = false;
     const latestContainer = document.getElementById(WEEKLY_VIEW_ID);
     if (latestContainer && document.documentElement.dataset.ytcSubWeeklyActive === 'true') {
-      renderWeeklyView(latestContainer, latestSettings ?? settings);
+      const s = latestSettings ?? settings;
+      renderWeeklyView(latestContainer, s, getActiveSf(s));
     }
   }
 }
@@ -391,7 +444,7 @@ export function refreshSubscriptionWeeklyView(): void {
 }
 
 /**
- * ホーム画面で「登録済みのみ」選択時に過去7日間の日付別新着一覧を表示する
+ * ホーム画面でスマートフォルダ選択時に日付別新着一覧（過去7日間レイアウト）を表示する
  */
 export function applySubscriptionWeeklyView(
   settings: ExtensionSettings,
@@ -401,7 +454,12 @@ export function applySubscriptionWeeklyView(
   latestUpdateCallback = onUpdateSettings;
   const root = document.documentElement;
   const isHome = location.pathname === '/' || location.pathname === '/feed/home';
-  const shouldShow = isHome && settings.feedFilter.subscriptionFilter === 'subscribed';
+  const activeSmartFolder = settings.feedFilter.activeSmartFolderId
+    ? getEffectiveSmartFolders(settings).find(
+        (f) => f.id === settings.feedFilter.activeSmartFolderId && f.enabled,
+      ) ?? null
+    : null;
+  const shouldShow = isHome && activeSmartFolder !== null;
 
   if (!shouldShow) {
     disconnectLoadMoreObserver();
@@ -414,6 +472,22 @@ export function applySubscriptionWeeklyView(
       existing.style.display = 'none';
     }
     return;
+  }
+
+  if (activeSmartFolder.ruleType === 'topWatchedChannels') {
+    ensureWatchStatsCacheForHome(() => {
+      lastRenderKey = '';
+      const currentContainer = document.getElementById(WEEKLY_VIEW_ID);
+      if (currentContainer && document.documentElement.dataset.ytcSubWeeklyActive === 'true') {
+        const s = latestSettings ?? settings;
+        const sf = s.feedFilter.activeSmartFolderId
+          ? getEffectiveSmartFolders(s).find(
+              (f) => f.id === s.feedFilter.activeSmartFolderId && f.enabled,
+            ) ?? null
+          : null;
+        if (sf) renderWeeklyView(currentContainer, s, sf);
+      }
+    });
   }
 
   const richGrid = document.querySelector<HTMLElement>(
@@ -437,6 +511,8 @@ export function applySubscriptionWeeklyView(
   container.style.display = 'block';
 
   const filterKey = JSON.stringify({
+    smartFolderId: activeSmartFolder.id,
+    smartFolderParams: activeSmartFolder.params,
     live: settings.feedFilter.liveFilter,
     kw: settings.feedFilter.mutedKeywords,
     ch: settings.feedFilter.mutedChannels,
@@ -458,7 +534,7 @@ export function applySubscriptionWeeklyView(
 
   if (renderKey !== lastRenderKey || container.childElementCount === 0) {
     lastRenderKey = renderKey;
-    renderWeeklyView(container, settings);
+    renderWeeklyView(container, settings, activeSmartFolder);
   }
 
   if (!cachedVideos && !loading && !lastError) {

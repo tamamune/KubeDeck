@@ -1,7 +1,4 @@
-import { loadSubscribedChannels } from './subscriptionsFetcher';
-
 const ACCOUNT_MYPAGE_BTN_CLASS = 'ytc-account-mypage-btn';
-const ACCOUNT_SUBS_BTN_CLASS = 'ytc-account-subs-btn';
 const ACCOUNT_OTHER_BTN_CLASS = 'ytc-account-other-btn';
 const ACCOUNT_MYPAGE_BTN_OPEN_CLASS = 'ytc-account-mypage-btn-open';
 const ACCOUNT_MYPAGE_POPUP_ID = 'ytc-account-mypage-popup';
@@ -70,18 +67,6 @@ const YOUR_VIDEOS_ICON_SVG = `
 const DOWNLOADS_ICON_SVG = `
   <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true">
     <path d="M17 18v1H6v-1h11zm-.5-6.6-.7-.7-3.8 3.7V4h-1v10.4l-3.8-3.8-.7.7 5 5 5-4.9z"/>
-  </svg>
-`;
-
-const SUBSCRIPTIONS_ICON_SVG = `
-  <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true">
-    <path d="M20 8H4V6h16v2zm-2-6H6v2h12V2zm4 10v8c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2v-8c0-1.1.9-2 2-2h16c1.1 0 2 .9 2 2zm-6 4l-6-3.27v6.53L16 16z"/>
-  </svg>
-`;
-
-const ALL_CHANNELS_ICON_SVG = `
-  <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true">
-    <path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h10v2H4zm13 1l4 2.5L17 22v-5z"/>
   </svg>
 `;
 
@@ -301,125 +286,6 @@ function openPopup(triggerBtn: HTMLElement, accountMenu: HTMLElement): void {
   triggerBtn.setAttribute('aria-expanded', 'true');
 
   positionPopup(popup, triggerBtn, accountMenu);
-}
-
-/**
- * 登録チャンネルポップアップメニューを開く
- */
-function openSubscriptionsPopup(triggerBtn: HTMLElement, accountMenu: HTMLElement): void {
-  closeAccountMyPageMenu();
-  ensureGlobalListeners();
-
-  const popup = document.createElement('div');
-  popup.id = ACCOUNT_MYPAGE_POPUP_ID;
-  popup.setAttribute('role', 'menu');
-  popup.setAttribute('aria-label', '登録チャンネル');
-
-  const headerLink = document.createElement('a');
-  headerLink.className = 'ytc-account-mypage-header';
-  headerLink.href = '/feed/subscriptions';
-  headerLink.textContent = '登録チャンネル';
-  headerLink.addEventListener('click', () => {
-    const origin = activeTriggerBtn;
-    closeAccountMyPageMenu();
-    closeParentAccountDropdown(origin);
-  });
-  popup.appendChild(headerLink);
-
-  const allChannelsLink = document.createElement('a');
-  allChannelsLink.className = 'ytc-account-mypage-item';
-  allChannelsLink.href = '/feed/channels';
-  allChannelsLink.setAttribute('role', 'menuitem');
-  allChannelsLink.innerHTML = `
-    <span class="ytc-account-mypage-item-icon">${ALL_CHANNELS_ICON_SVG}</span>
-    <span class="ytc-account-mypage-item-label">すべての登録チャンネル</span>
-  `;
-  allChannelsLink.addEventListener('click', () => {
-    const origin = activeTriggerBtn;
-    closeAccountMyPageMenu();
-    closeParentAccountDropdown(origin);
-  });
-  popup.appendChild(allChannelsLink);
-
-  const divider = document.createElement('div');
-  divider.className = 'ytc-account-mypage-divider';
-  popup.appendChild(divider);
-
-  const listContainer = document.createElement('div');
-  listContainer.className = 'ytc-account-subs-list';
-
-  const statusEl = document.createElement('div');
-  statusEl.className = 'ytc-account-subs-status';
-  statusEl.textContent = '登録チャンネルを読み込み中...';
-  listContainer.appendChild(statusEl);
-  popup.appendChild(listContainer);
-
-  document.body.appendChild(popup);
-  activePopup = popup;
-  activeTriggerBtn = triggerBtn;
-  triggerBtn.classList.add(ACCOUNT_MYPAGE_BTN_OPEN_CLASS);
-  triggerBtn.setAttribute('aria-expanded', 'true');
-  positionPopup(popup, triggerBtn, accountMenu);
-
-  void loadSubscribedChannels()
-    .then((channels) => {
-      if (activePopup !== popup || !popup.isConnected) return;
-      listContainer.innerHTML = '';
-
-      if (channels.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'ytc-account-subs-status';
-        empty.textContent = '登録チャンネルは見つかりませんでした。';
-        listContainer.appendChild(empty);
-      } else {
-        for (const ch of channels) {
-          const link = document.createElement('a');
-          link.className = 'ytc-account-mypage-item';
-          link.href = ch.href;
-          link.setAttribute('role', 'menuitem');
-
-          const iconWrap = document.createElement('span');
-          iconWrap.className = 'ytc-account-mypage-item-icon';
-          if (ch.avatarUrl) {
-            const img = document.createElement('img');
-            img.className = 'ytc-account-subs-avatar';
-            img.src = ch.avatarUrl;
-            img.alt = '';
-            img.loading = 'lazy';
-            iconWrap.appendChild(img);
-          } else {
-            const fallback = document.createElement('span');
-            fallback.className = 'ytc-account-subs-avatar-fallback';
-            fallback.textContent = ch.title.slice(0, 1).toUpperCase();
-            iconWrap.appendChild(fallback);
-          }
-
-          const label = document.createElement('span');
-          label.className = 'ytc-account-mypage-item-label';
-          label.textContent = ch.title;
-
-          link.append(iconWrap, label);
-          link.addEventListener('click', () => {
-            const origin = activeTriggerBtn;
-            closeAccountMyPageMenu();
-            closeParentAccountDropdown(origin);
-          });
-          listContainer.appendChild(link);
-        }
-      }
-
-      positionPopup(popup, triggerBtn, accountMenu);
-    })
-    .catch((err: unknown) => {
-      if (activePopup !== popup || !popup.isConnected) return;
-      listContainer.innerHTML = '';
-      const errorEl = document.createElement('div');
-      errorEl.className = 'ytc-account-subs-status';
-      errorEl.textContent =
-        err instanceof Error ? err.message : '登録チャンネルの読み込みに失敗しました。';
-      listContainer.appendChild(errorEl);
-      positionPopup(popup, triggerBtn, accountMenu);
-    });
 }
 
 /**
@@ -644,35 +510,7 @@ export function applyAccountMyPageMenu(): void {
     }
   }
 
-  // 2. 「登録チャンネル」ボタン（「マイページ」直下に未挿入時のみ追加）
-  let subsBtn = accountMenu.querySelector<HTMLButtonElement>(`.${ACCOUNT_SUBS_BTN_CLASS}`);
-  if (!subsBtn) {
-    subsBtn = document.createElement('button');
-    subsBtn.type = 'button';
-    subsBtn.className = ACCOUNT_SUBS_BTN_CLASS;
-    subsBtn.setAttribute('aria-haspopup', 'menu');
-    subsBtn.setAttribute('aria-expanded', 'false');
-    subsBtn.innerHTML = `
-      <span class="ytc-account-mypage-btn-icon">${SUBSCRIPTIONS_ICON_SVG}</span>
-      <span class="ytc-account-mypage-btn-label">登録チャンネル</span>
-      <span class="ytc-account-mypage-btn-chevron">${CHEVRON_RIGHT_SVG}</span>
-    `;
-
-    const trigger = subsBtn;
-    subsBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (activePopup && activeTriggerBtn === trigger) {
-        closeAccountMyPageMenu();
-      } else {
-        openSubscriptionsPopup(trigger, accountMenu);
-      }
-    });
-
-    myPageBtn.insertAdjacentElement('afterend', subsBtn);
-  }
-
-  // 3. 「その他」ボタン（「登録チャンネル」直下に未挿入時のみ追加）
+  // 2. 「その他」ボタン（「マイページ」直下に未挿入時のみ追加）
   if (!accountMenu.querySelector(`.${ACCOUNT_OTHER_BTN_CLASS}`)) {
     const otherBtn = document.createElement('button');
     otherBtn.type = 'button';
@@ -695,6 +533,6 @@ export function applyAccountMyPageMenu(): void {
       }
     });
 
-    subsBtn.insertAdjacentElement('afterend', otherBtn);
+    myPageBtn.insertAdjacentElement('afterend', otherBtn);
   }
 }

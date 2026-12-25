@@ -94,6 +94,16 @@ function ensureContainer(): HTMLElement {
   const controls = document.createElement('div');
   controls.className = 'ytc-mp-top-controls';
 
+  const pipBtn = document.createElement('button');
+  pipBtn.type = 'button';
+  pipBtn.className = 'ytc-mp-icon-btn';
+  pipBtn.textContent = 'PiP';
+  pipBtn.title = '高機能ミニ窓（Document PiP）で開く';
+  pipBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    window.dispatchEvent(new CustomEvent('ytc-open-document-pip'));
+  });
+
   const topBtn = document.createElement('button');
   topBtn.type = 'button';
   topBtn.className = 'ytc-mp-icon-btn';
@@ -114,7 +124,7 @@ function ensureContainer(): HTMLElement {
     closedManually = true;
     setVisible(false);
   });
-  controls.append(topBtn, closeBtn);
+  controls.append(pipBtn, topBtn, closeBtn);
 
   const seekBar = document.createElement('div');
   seekBar.className = 'ytc-mp-seek-bar';
@@ -330,6 +340,15 @@ export function updateMiniPlayer(videoId: string, playerSettings: PlayerSettings
     }
   }
   onScrollOrResize();
+}
+
+/**
+ * ページ内ミニプレイヤーを強制的に表示する（Document PiP 非対応時のフォールバック用）
+ */
+export function forceShowMiniPlayer(): void {
+  closedManually = false;
+  ensureContainer();
+  setVisible(true);
 }
 
 export function resetMiniPlayer(): void {

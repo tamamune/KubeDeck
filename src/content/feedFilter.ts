@@ -1,6 +1,8 @@
 import { FeedFilterSettings, HomeSortMode } from '../shared/types';
+import { HomeSmartFolderContext, matchesHomeSmartFolder } from './smartFolders';
 
 export interface VideoMetaInfo {
+  videoId: string;
   title: string;
   channel: string;
   channelUrl: string;
@@ -12,6 +14,7 @@ export interface VideoMetaInfo {
   durationSeconds: number | null;
   isLive: boolean;
   isWatched: boolean;
+  isShort: boolean;
   isMix: boolean;
   isMembersOnly: boolean;
 }
@@ -242,7 +245,24 @@ export function extractVideoMeta(item: HTMLElement): VideoMetaInfo {
   const ageSeconds = isLive ? 0 : parseAgeSeconds(parseSource);
   const views = parseViewsCount(parseSource);
 
+  // 動画ID・ショート判定
+  let videoId = '';
+  const watchAnchor = item.querySelector<HTMLAnchorElement>('a#video-title-link, a[href*="/watch?v="], a[href*="/watch"]');
+  const watchHref = watchAnchor?.getAttribute('href') ?? '';
+  const watchMatch = watchHref.match(/[?&]v=([\w-]{6,})/);
+  if (watchMatch) {
+    videoId = watchMatch[1];
+  } else {
+    const shortAnchor = item.querySelector<HTMLAnchorElement>('a[href*="/shorts/"]');
+    const shortMatch = shortAnchor?.getAttribute('href')?.match(/\/shorts\/([\w-]{6,})/);
+    if (shortMatch) {
+      videoId = shortMatch[1];
+    }
+  }
+  const isShort = Boolean(item.querySelector('a[href*="/shorts/"], ytm-shorts-lockup-view-model'));
+
   return {
+    videoId,
     title,
     channel,
     channelUrl,
@@ -251,6 +271,7 @@ export function extractVideoMeta(item: HTMLElement): VideoMetaInfo {
     durationSeconds,
     isLive,
     isWatched,
+    isShort,
     isMix,
     isMembersOnly,
   };
@@ -278,19 +299,32 @@ export function isMetaSubscribed(
 }
 
 /**
- * 動画アイテムをフィルタ設定に基づいて非表示にすべきか判定する
+ * 動画アイテムをフィルタ設定（および適用中スマートフォルダ）に基づいて非表示にすべきか判定する
  */
 export function shouldHideVideoItem(
   meta: VideoMetaInfo,
   filter: FeedFilterSettings,
   subscribedLookup?: SubscribedChannelLookup | null,
+  smartContext?: HomeSmartFolderContext | null,
 ): boolean {
-  if (filter.hideWatched && meta.isWatched) return true;
+  const sfParams = smartContext?.folder.params;
+
+  if (smartContext) {
+    if (!matchesHomeSmartFolder(meta, smartContext)) {
+      return true;
+    }
+  }
+
+  // 視聴済み（スマートフォルダで unwatchedOnly が有効な場合は既に判定済み）
+  if (!sfParams?.unwatchedOnly && filter.hideWatched && meta.isWatched) return true;
   if (filter.hideMixes && meta.isMix) return true;
   if (filter.hideMembersOnly && meta.isMembersOnly) return true;
 
-  if (filter.liveFilter === 'only' && !meta.isLive) return true;
-  if (filter.liveFilter === 'exclude' && meta.isLive) return true;
+  // ライブ配信（スマートフォルダで excludeLive が有効な場合はスマートフォルダ側を優先）
+  if (!sfParams?.excludeLive) {
+    if (filter.liveFilter === 'only' && !meta.isLive) return true;
+    if (filter.liveFilter === 'exclude' && meta.isLive) return true;
+  }
 
   if (
     subscribedLookup &&
@@ -386,6 +420,7 @@ export function sortVideoItems<
  */
 export function countActiveFilters(filter: FeedFilterSettings): number {
   let count = 0;
+  if (filter.activeSmartFolderId) count++;
   if (filter.liveFilter !== 'all') count++;
   if (filter.subscriptionFilter !== 'all') count++;
   if (filter.hideWatched) count++;

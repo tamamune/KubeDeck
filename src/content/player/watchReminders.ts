@@ -12,6 +12,13 @@ let overlayEl: HTMLElement | null = null;
 let activeMode: 'bedtime' | 'break' | null = null;
 let continuousWatchSeconds = 0;
 
+/**
+ * 現在の連続視聴秒数を取得する
+ */
+export function getContinuousWatchSeconds(): number {
+  return continuousWatchSeconds;
+}
+
 function readTimestamp(key: string): number {
   try {
     const raw = localStorage.getItem(key);
@@ -85,14 +92,16 @@ function closeOverlay(resumeVideo: boolean): void {
   }
 }
 
-function showBedtimeOverlay(): void {
-  if (activeMode === 'bedtime' && overlayEl?.isConnected) return;
+function showBedtimeOverlay(isPreview = false): void {
+  if (!isPreview && activeMode === 'bedtime' && overlayEl?.isConnected) return;
   closeOverlay(false);
-  activeMode = 'bedtime';
+  activeMode = isPreview ? null : 'bedtime';
 
-  const video = getMainVideo();
-  if (video && !video.paused) {
-    video.pause();
+  if (!isPreview) {
+    const video = getMainVideo();
+    if (video && !video.paused) {
+      video.pause();
+    }
   }
 
   const backdrop = document.createElement('div');
@@ -103,7 +112,7 @@ function showBedtimeOverlay(): void {
 
   const title = document.createElement('h2');
   title.className = 'ytc-reminder-title';
-  title.textContent = '就寝時間になりました';
+  title.textContent = isPreview ? '就寝時間になりました（テスト表示）' : '就寝時間になりました';
 
   const desc = document.createElement('p');
   desc.className = 'ytc-reminder-desc';
@@ -115,8 +124,12 @@ function showBedtimeOverlay(): void {
   const primaryBtn = document.createElement('button');
   primaryBtn.type = 'button';
   primaryBtn.className = 'ytc-reminder-btn is-primary';
-  primaryBtn.textContent = '就寝する（タブを閉じる）';
+  primaryBtn.textContent = isPreview ? '閉じる（テスト終了）' : '就寝する（タブを閉じる）';
   primaryBtn.addEventListener('click', () => {
+    if (isPreview) {
+      closeOverlay(false);
+      return;
+    }
     try {
       void chrome.runtime.sendMessage({ type: 'KUBEDECK_CLOSE_CURRENT_TAB' });
     } catch {
@@ -132,6 +145,10 @@ function showBedtimeOverlay(): void {
     btn.className = 'ytc-reminder-btn';
     btn.textContent = `+${mins}分`;
     btn.addEventListener('click', () => {
+      if (isPreview) {
+        closeOverlay(false);
+        return;
+      }
       writeTimestamp(STORAGE_BEDTIME_SNOOZE, Date.now() + mins * 60_000);
       closeOverlay(true);
     });
@@ -143,6 +160,10 @@ function showBedtimeOverlay(): void {
   skipBtn.className = 'ytc-reminder-btn is-ghost';
   skipBtn.textContent = '夜更かし（今日は表示しない）';
   skipBtn.addEventListener('click', () => {
+    if (isPreview) {
+      closeOverlay(false);
+      return;
+    }
     const endTime = settingsRef?.bedtimeReminder.endTime ?? '05:00';
     writeTimestamp(STORAGE_BEDTIME_SKIP, getNextEndTimeMs(endTime));
     closeOverlay(true);
@@ -154,14 +175,16 @@ function showBedtimeOverlay(): void {
   overlayEl = backdrop;
 }
 
-function showBreakOverlay(): void {
-  if (activeMode === 'break' && overlayEl?.isConnected) return;
+function showBreakOverlay(isPreview = false): void {
+  if (!isPreview && activeMode === 'break' && overlayEl?.isConnected) return;
   closeOverlay(false);
-  activeMode = 'break';
+  activeMode = isPreview ? null : 'break';
 
-  const video = getMainVideo();
-  if (video && !video.paused) {
-    video.pause();
+  if (!isPreview) {
+    const video = getMainVideo();
+    if (video && !video.paused) {
+      video.pause();
+    }
   }
 
   const backdrop = document.createElement('div');
@@ -172,9 +195,13 @@ function showBreakOverlay(): void {
 
   const title = document.createElement('h2');
   title.className = 'ytc-reminder-title';
-  title.textContent = 'そろそろ休憩しませんか？';
+  title.textContent = isPreview
+    ? 'そろそろ休憩しませんか？（テスト表示）'
+    : 'そろそろ休憩しませんか？';
 
-  const mins = Math.round(continuousWatchSeconds / 60);
+  const mins = isPreview
+    ? (settingsRef?.breakReminder.intervalMinutes ?? 60)
+    : Math.round(continuousWatchSeconds / 60);
   const desc = document.createElement('p');
   desc.className = 'ytc-reminder-desc';
   desc.textContent = `約 ${mins} 分間連続で再生しています。目を休めて少しストレッチしましょう。`;
@@ -182,8 +209,14 @@ function showBreakOverlay(): void {
   const resetBtn = document.createElement('button');
   resetBtn.type = 'button';
   resetBtn.className = 'ytc-reminder-btn is-primary';
-  resetBtn.textContent = '休憩した（タイマーをリセットして再開）';
+  resetBtn.textContent = isPreview
+    ? '閉じる（テスト終了）'
+    : '休憩した（タイマーをリセットして再開）';
   resetBtn.addEventListener('click', () => {
+    if (isPreview) {
+      closeOverlay(false);
+      return;
+    }
     continuousWatchSeconds = 0;
     closeOverlay(true);
   });
@@ -193,6 +226,10 @@ function showBreakOverlay(): void {
   snoozeBtn.className = 'ytc-reminder-btn';
   snoozeBtn.textContent = '+10分後に再通知';
   snoozeBtn.addEventListener('click', () => {
+    if (isPreview) {
+      closeOverlay(false);
+      return;
+    }
     const intervalSec = (settingsRef?.breakReminder.intervalMinutes ?? 60) * 60;
     continuousWatchSeconds = Math.max(0, intervalSec - 600);
     closeOverlay(true);
@@ -203,6 +240,10 @@ function showBreakOverlay(): void {
   skipBtn.className = 'ytc-reminder-btn is-ghost';
   skipBtn.textContent = '今日は表示しない';
   skipBtn.addEventListener('click', () => {
+    if (isPreview) {
+      closeOverlay(false);
+      return;
+    }
     writeTimestamp(STORAGE_BREAK_SKIP, getEndOfTodayMs());
     continuousWatchSeconds = 0;
     closeOverlay(true);
@@ -212,6 +253,24 @@ function showBreakOverlay(): void {
   backdrop.appendChild(card);
   document.body.appendChild(backdrop);
   overlayEl = backdrop;
+}
+
+/**
+ * 設定画面のテストボタンからリマインダーオーバーレイをプレビュー表示する
+ * （動画停止やスヌーズ／スキップ時刻の保存は行わない）
+ */
+export function previewWatchReminder(
+  mode: 'bedtime' | 'break',
+  playerSettings?: PlayerSettings,
+): void {
+  if (playerSettings) {
+    settingsRef = playerSettings;
+  }
+  if (mode === 'bedtime') {
+    showBedtimeOverlay(true);
+  } else {
+    showBreakOverlay(true);
+  }
 }
 
 function tick(): void {

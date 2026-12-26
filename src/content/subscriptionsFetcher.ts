@@ -718,8 +718,14 @@ function collectSubscriptionVideosFromData(
           const progressNodes = findNestedByKey(tvm?.overlays, 'thumbnailOverlayProgressBarViewModel');
           for (const pn of progressNodes) {
             const pRec = asRecord(pn);
-            if (typeof pRec?.percentDurationWatched === 'number') {
-              watchedPercent = pRec.percentDurationWatched;
+            const pctVal =
+              typeof pRec?.startPercent === 'number'
+                ? pRec.startPercent
+                : typeof pRec?.percentDurationWatched === 'number'
+                  ? pRec.percentDurationWatched
+                  : undefined;
+            if (pctVal !== undefined) {
+              watchedPercent = pctVal;
               break;
             }
           }

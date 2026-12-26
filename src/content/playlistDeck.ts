@@ -15,8 +15,27 @@ import {
   PlaylistVideoItem,
 } from './playlistFetcher';
 import { closeSettingsModal, openSettingsModal } from './settingsModal';
+import { parseDurationSeconds } from './smartFolders';
 import { closeSubscriptionFoldersPage } from './subscriptionFoldersPage';
 import { applyThumbnailEnhancements } from './thumbnailEnhancements';
+
+type PlaylistVideoSortMode =
+  | 'default'
+  | 'reverse'
+  | 'duration_asc'
+  | 'duration_desc'
+  | 'title_asc';
+
+const PLAYLIST_SORT_OPTIONS: ReadonlyArray<{ value: PlaylistVideoSortMode; label: string }> = [
+  { value: 'default', label: 'リスト順' },
+  { value: 'reverse', label: '逆順' },
+  { value: 'duration_asc', label: '短い順' },
+  { value: 'duration_desc', label: '長い順' },
+  { value: 'title_asc', label: 'タイトル順' },
+];
+
+const playlistSortModes = new Map<string, PlaylistVideoSortMode>();
+let draggedVideo: { playlistId: string; videoId: string; setVideoId?: string } | null = null;
 
 const CUSTOM_PAGE_ID = 'ytc-custom-page';
 const SIDEBAR_BTN_CLASS = 'ytc-sidebar-playlists-entry';
@@ -348,6 +367,48 @@ function appendVideoCardInPlace(playlistId: string, item: PlaylistVideoItem): vo
 /**
  * 展開中の再生リストDOMから動画カードを1枚だけ削除する（全再描画しない）
  */
+const CARD_REMOVAL_DELAY_MS = 1000;
+const pendingRemovalTimers = new Map<string, number>();
+
+function getRemovalTimerKey(playlistId: string, videoId: string): string {
+  return `${playlistId}:${videoId}`;
+}
+
+/**
+ * 予約済みの動画カード削除をキャンセルする（1秒以内に再登録された場合）
+ */
+function cancelScheduledVideoCardRemoval(playlistId: string, videoId: string): void {
+  const key = getRemovalTimerKey(playlistId, videoId);
+  const timerId = pendingRemovalTimers.get(key);
+  if (timerId !== undefined) {
+    window.clearTimeout(timerId);
+    pendingRemovalTimers.delete(key);
+  }
+}
+
+/**
+ * 1秒後にキャッシュと表示DOMから動画カードを削除するよう予約する
+ */
+function scheduleVideoCardRemoval(playlistId: string, videoId: string): void {
+  cancelScheduledVideoCardRemoval(playlistId, videoId);
+  const key = getRemovalTimerKey(playlistId, videoId);
+  const timerId = window.setTimeout(() => {
+    pendingRemovalTimers.delete(key);
+    const currentList = videosCache.get(playlistId);
+    if (currentList) {
+      videosCache.set(
+        playlistId,
+        currentList.filter((v) => v.videoId !== videoId),
+      );
+    }
+    if (deckOpen) {
+      dispatchTerminatePreview();
+      removeVideoCardInPlace(playlistId, videoId);
+    }
+  }, CARD_REMOVAL_DELAY_MS);
+  pendingRemovalTimers.set(key, timerId);
+}
+
 function removeVideoCardInPlace(playlistId: string, videoId: string): void {
   const section = document.querySelector<HTMLElement>(
     `.ytc-pl-section[data-playlist-id="${CSS.escape(playlistId)}"]`,
@@ -448,22 +509,41 @@ function openVideoMenu(anchorBtn: HTMLElement, video: PlaylistVideoItem): void {
         const setVideoId =
           pl.id === video.playlistId ? (video.setVideoId ?? targetItem?.setVideoId) : targetItem?.setVideoId;
 
-        if (currentList) {
-          videosCache.set(
-            pl.id,
-            currentList.filter((v) => v.videoId !== video.videoId),
+        if (setVideoId) {
+          window.dispatchEvent(
+            new CustomEvent('ytc-remove-from-playlist', {
+              detail: {
+                playlistId: pl.id,
+                videoId: video.videoId,
+                setVideoId,
+              },
+            }),
           );
-          removeVideoCardInPlace(pl.id, video.videoId);
+        } else {
+          void fetchPlaylistVideos(pl.id)
+            .then((items) => {
+              const resolvedSetVideoId = items.find((v) => v.videoId === video.videoId)?.setVideoId;
+              window.dispatchEvent(
+                new CustomEvent('ytc-remove-from-playlist', {
+                  detail: {
+                    playlistId: pl.id,
+                    videoId: video.videoId,
+                    setVideoId: resolvedSetVideoId,
+                  },
+                }),
+              );
+            })
+            .catch(() => {
+              window.dispatchEvent(
+                new CustomEvent('ytc-remove-from-playlist', {
+                  detail: {
+                    playlistId: pl.id,
+                    videoId: video.videoId,
+                  },
+                }),
+              );
+            });
         }
-        window.dispatchEvent(
-          new CustomEvent('ytc-remove-from-playlist', {
-            detail: {
-              playlistId: pl.id,
-              videoId: video.videoId,
-              setVideoId,
-            },
-          }),
-        );
       }
     });
 
@@ -548,6 +628,18 @@ function ensureSyncListeners(): void {
     if (!document.hidden) {
       tryAutoSync();
     }
+  });
+
+  window.addEventListener('ytc-add-to-playlist', (e) => {
+    const detail = (e as CustomEvent<{ playlistId?: string; videoId?: string } | undefined>).detail;
+    if (!detail?.playlistId || !detail.videoId) return;
+    cancelScheduledVideoCardRemoval(detail.playlistId, detail.videoId);
+  });
+
+  window.addEventListener('ytc-remove-from-playlist', (e) => {
+    const detail = (e as CustomEvent<{ playlistId?: string; videoId?: string } | undefined>).detail;
+    if (!detail?.playlistId || !detail.videoId) return;
+    scheduleVideoCardRemoval(detail.playlistId, detail.videoId);
   });
 
   window.addEventListener('ytc-playlist-mutated', (e) => {
@@ -692,6 +784,137 @@ function ensureCustomPageContainer(): HTMLElement | null {
 }
 
 /**
+ * 再生リスト内動画を指定のソートモードで並び替える
+ */
+function sortPlaylistVideos(
+  items: PlaylistVideoItem[],
+  mode: PlaylistVideoSortMode,
+): PlaylistVideoItem[] {
+  if (mode === 'default') return items;
+  const copy = [...items];
+  if (mode === 'reverse') {
+    copy.reverse();
+    return copy;
+  }
+  if (mode === 'duration_asc' || mode === 'duration_desc') {
+    const dir = mode === 'duration_asc' ? 1 : -1;
+    copy.sort((a, b) => {
+      const da = parseDurationSeconds(a.durationText ?? '');
+      const db = parseDurationSeconds(b.durationText ?? '');
+      if (da === null && db === null) return 0;
+      if (da === null) return 1;
+      if (db === null) return -1;
+      return (da - db) * dir;
+    });
+    return copy;
+  }
+  copy.sort((a, b) => a.title.localeCompare(b.title, 'ja'));
+  return copy;
+}
+
+/**
+ * 対象再生リストの動画グリッドのみを再描画する
+ */
+function rerenderPlaylistGrid(playlistId: string): void {
+  const section = document.querySelector<HTMLElement>(
+    `.ytc-pl-section[data-playlist-id="${CSS.escape(playlistId)}"]`,
+  );
+  if (!section) return;
+  const body = section.querySelector<HTMLElement>('.ytc-pl-body');
+  const cached = videosCache.get(playlistId);
+  if (!body || !cached) return;
+
+  const sortMode = playlistSortModes.get(playlistId) ?? 'default';
+  const sorted = sortPlaylistVideos(cached, sortMode);
+
+  body.innerHTML = '';
+  if (sorted.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'ytc-deck-status';
+    empty.textContent = '表示できる動画がありません。';
+    body.appendChild(empty);
+    return;
+  }
+
+  const grid = document.createElement('div');
+  grid.className = 'ytc-pl-grid';
+  for (const video of sorted) {
+    grid.appendChild(createVideoCard(video));
+  }
+  body.appendChild(grid);
+
+  if (latestSettings) {
+    applyThumbnailEnhancements(latestSettings, undefined, body);
+  }
+}
+
+/**
+ * 同一再生リスト内で動画をドラッグ＆ドロップ移動し、YouTube 本体へ反映する
+ */
+function moveVideoInPlaylist(
+  playlistId: string,
+  sourceVideoId: string,
+  targetVideoId: string,
+): void {
+  if (sourceVideoId === targetVideoId) return;
+  const currentList = videosCache.get(playlistId);
+  if (!currentList) return;
+
+  const fromIdx = currentList.findIndex((v) => v.videoId === sourceVideoId);
+  const toIdx = currentList.findIndex((v) => v.videoId === targetVideoId);
+  if (fromIdx === -1 || toIdx === -1) return;
+
+  const next = [...currentList];
+  const [moved] = next.splice(fromIdx, 1);
+  next.splice(toIdx, 0, moved);
+
+  const reindexed = next.map((item, idx) => ({
+    ...item,
+    index: idx + 1,
+    watchUrl: `/watch?v=${encodeURIComponent(item.videoId)}&list=${encodeURIComponent(playlistId)}&index=${idx + 1}`,
+  }));
+  videosCache.set(playlistId, reindexed);
+  rerenderPlaylistGrid(playlistId);
+
+  const movedIndex = reindexed.findIndex((v) => v.videoId === sourceVideoId);
+  const movedItem = reindexed[movedIndex];
+  const prevItem = movedIndex > 0 ? reindexed[movedIndex - 1] : undefined;
+
+  const dispatchMove = (setVideoId?: string, predecessorSetVideoId?: string) => {
+    if (!setVideoId) return;
+    window.dispatchEvent(
+      new CustomEvent('ytc-move-in-playlist', {
+        detail: {
+          playlistId,
+          videoId: sourceVideoId,
+          setVideoId,
+          predecessorSetVideoId,
+        },
+      }),
+    );
+  };
+
+  const hasSetId = Boolean(movedItem?.setVideoId);
+  const hasPrevSetId = movedIndex === 0 || Boolean(prevItem?.setVideoId);
+  if (hasSetId && hasPrevSetId) {
+    dispatchMove(movedItem?.setVideoId, prevItem?.setVideoId);
+    return;
+  }
+
+  void fetchPlaylistVideos(playlistId)
+    .then((items) => {
+      const byVideoId = new Map(items.map((v) => [v.videoId, v.setVideoId]));
+      const resolvedSetId = movedItem?.setVideoId ?? byVideoId.get(sourceVideoId);
+      const resolvedPrevSetId =
+        prevItem ? (prevItem.setVideoId ?? byVideoId.get(prevItem.videoId)) : undefined;
+      dispatchMove(resolvedSetId, resolvedPrevSetId);
+    })
+    .catch(() => {
+      // 補完取得失敗時はローカル表示順を維持
+    });
+}
+
+/**
  * 動画カード要素を生成する
  */
 function createVideoCard(video: PlaylistVideoItem): HTMLElement {
@@ -704,6 +927,73 @@ function createVideoCard(video: PlaylistVideoItem): HTMLElement {
   if (video.channelName) card.dataset.ytcChannelName = video.channelName;
   if (video.channelUrl) card.dataset.ytcChannelUrl = video.channelUrl;
   if (video.channelId) card.dataset.ytcChannelId = video.channelId;
+
+  const sortMode = playlistSortModes.get(video.playlistId) ?? 'default';
+  card.draggable = sortMode === 'default';
+
+  card.addEventListener('dragstart', (e) => {
+    if ((playlistSortModes.get(video.playlistId) ?? 'default') !== 'default') {
+      e.preventDefault();
+      return;
+    }
+    e.stopPropagation();
+    dispatchTerminatePreview();
+    draggedVideo = {
+      playlistId: video.playlistId,
+      videoId: video.videoId,
+      setVideoId: video.setVideoId,
+    };
+    card.classList.add('ytc-pl-card-dragging');
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', `video:${video.playlistId}:${video.videoId}`);
+    }
+  });
+
+  card.addEventListener('dragend', () => {
+    draggedVideo = null;
+    document
+      .querySelectorAll('.ytc-pl-card-dragging, .ytc-pl-card-drag-over')
+      .forEach((el) => el.classList.remove('ytc-pl-card-dragging', 'ytc-pl-card-drag-over'));
+  });
+
+  card.addEventListener('dragover', (e) => {
+    if (!draggedVideo) return;
+    if (
+      draggedVideo.playlistId !== video.playlistId ||
+      draggedVideo.videoId === video.videoId
+    ) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'move';
+    }
+    card.classList.add('ytc-pl-card-drag-over');
+  });
+
+  card.addEventListener('dragleave', (e) => {
+    if (!card.contains(e.relatedTarget as Node | null)) {
+      card.classList.remove('ytc-pl-card-drag-over');
+    }
+  });
+
+  card.addEventListener('drop', (e) => {
+    if (!draggedVideo) return;
+    if (
+      draggedVideo.playlistId !== video.playlistId ||
+      draggedVideo.videoId === video.videoId
+    ) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    card.classList.remove('ytc-pl-card-drag-over');
+    const sourceVideoId = draggedVideo.videoId;
+    draggedVideo = null;
+    moveVideoInPlaylist(video.playlistId, sourceVideoId, video.videoId);
+  });
 
   const thumbLink = document.createElement('a');
   thumbLink.className = 'ytc-pl-thumb';
@@ -1064,6 +1354,7 @@ function renderDeck(): void {
     });
 
     section.addEventListener('dragover', (e) => {
+      if (draggedVideo) return;
       if (!draggedPlaylistId || draggedPlaylistId === pl.id) return;
       e.preventDefault();
       if (e.dataTransfer) {
@@ -1079,6 +1370,7 @@ function renderDeck(): void {
     });
 
     section.addEventListener('drop', (e) => {
+      if (draggedVideo) return;
       e.preventDefault();
       section.classList.remove('ytc-pl-drag-over');
       const sourceId = draggedPlaylistId ?? e.dataTransfer?.getData('text/plain');
@@ -1107,6 +1399,26 @@ function renderDeck(): void {
 
     const controls = document.createElement('div');
     controls.className = 'ytc-pl-controls';
+
+    const sortSelect = document.createElement('select');
+    sortSelect.className = 'ytc-pl-sort-select';
+    sortSelect.title = '再生リスト内の表示順（リスト順のときドラッグ＆ドロップで並び替え可）';
+    sortSelect.setAttribute('aria-label', `${pl.title} の並び替え`);
+    const currentSortMode = playlistSortModes.get(pl.id) ?? 'default';
+    for (const opt of PLAYLIST_SORT_OPTIONS) {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      o.selected = opt.value === currentSortMode;
+      sortSelect.appendChild(o);
+    }
+    sortSelect.addEventListener('mousedown', (e) => e.stopPropagation());
+    sortSelect.addEventListener('click', (e) => e.stopPropagation());
+    sortSelect.addEventListener('change', (e) => {
+      e.stopPropagation();
+      playlistSortModes.set(pl.id, sortSelect.value as PlaylistVideoSortMode);
+      rerenderPlaylistGrid(pl.id);
+    });
 
     const upBtn = document.createElement('button');
     upBtn.type = 'button';
@@ -1139,11 +1451,11 @@ function renderDeck(): void {
       e.stopPropagation();
     });
 
-    controls.append(upBtn, downBtn, openLink);
+    controls.append(sortSelect, upBtn, downBtn, openLink);
     plHeader.append(dragHandle, chevron, title, count, controls);
 
     plHeader.addEventListener('click', (e) => {
-      if ((e.target as HTMLElement).closest('button, a')) return;
+      if ((e.target as HTMLElement).closest('button, a, select')) return;
       if (!collapsed) {
         dispatchTerminatePreview();
       }
@@ -1201,7 +1513,8 @@ function renderDeck(): void {
       } else {
         const grid = document.createElement('div');
         grid.className = 'ytc-pl-grid';
-        for (const video of cached) {
+        const sortedVideos = sortPlaylistVideos(cached, playlistSortModes.get(pl.id) ?? 'default');
+        for (const video of sortedVideos) {
           grid.appendChild(createVideoCard(video));
         }
         body.appendChild(grid);

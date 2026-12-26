@@ -454,6 +454,9 @@ function startScrollLoop(): void {
 
     if (!settingsRef || !settingsRef.floatComments.enabled || hiddenByEnd) return;
     if (!listEl || !overlayEl || overlayEl.style.display === 'none') return;
+    if (isHovered && itemsEl && !itemsEl.matches(':hover')) {
+      isHovered = false;
+    }
     if (isHovered || isDragging || isAdCurrentlyPlaying()) return;
 
     const video = getMainVideo();
@@ -583,6 +586,31 @@ export function updateFloatComments(
   applyOverlayStyle();
   startScrollLoop();
   requestApiComments(videoId);
+}
+
+/**
+ * クイック設定スライダー操作時に文字サイズ・スクロール速度を即時反映する
+ */
+export function applyFloatCommentsLiveConfig(
+  patch: Partial<Pick<PlayerSettings['floatComments'], 'fontSize' | 'scrollSpeed'>>,
+): void {
+  if (!settingsRef) return;
+  settingsRef = {
+    ...settingsRef,
+    floatComments: {
+      ...settingsRef.floatComments,
+      ...patch,
+    },
+  };
+  if (patch.fontSize !== undefined) {
+    applyOverlayStyle();
+  }
+  if (patch.scrollSpeed !== undefined && patch.scrollSpeed > 0 && overlayEl) {
+    if (itemsEl && !itemsEl.matches(':hover')) {
+      isHovered = false;
+    }
+    startScrollLoop();
+  }
 }
 
 export function resetFloatComments(): void {

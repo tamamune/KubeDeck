@@ -241,6 +241,10 @@ export interface PlayerAutoProfile {
   id: string;
   targetType: 'channel' | 'folder';
   targetId: string;
+  /** 表示用ターゲット名（チャンネル名／フォルダ名） */
+  targetName?: string;
+  /** チャンネルページURL（例: /channel/UC... または /@handle） */
+  targetUrl?: string;
   playbackRate?: number;
   preferredQuality?: string;
   subtitleMode?: 'inherit' | 'on' | 'off' | 'autoTranslate';
@@ -393,6 +397,8 @@ export interface SmartFolderDefinition {
     unwatchedOnly?: boolean;
     excludeShorts?: boolean;
     excludeLive?: boolean;
+    /** 日付毎に分けて表示するか（未指定時は true） */
+    groupByDate?: boolean;
     keywords?: string[];
     sourceFolderIds?: string[];
   };
@@ -494,6 +500,8 @@ export interface PlayerSettings {
   audioEnhancer: AudioEnhancerSettings;
   /** チャンネル／フォルダ別プレイヤー自動プロファイル一覧 */
   autoProfiles: PlayerAutoProfile[];
+  /** チャンネルID／キー別の再生速度（プロファイルとは独立管理） */
+  channelPlaybackRates: Record<string, number>;
   /** 長尺動画の続きから再生（視聴中リスト）設定 */
   resumeWatch: ResumeWatchSettings;
   /** シリーズ動画の次パート自動検知設定 */
@@ -559,6 +567,7 @@ export const DEFAULT_PLAYER_SETTINGS: PlayerSettings = {
     channelGainOffsets: {},
   },
   autoProfiles: [],
+  channelPlaybackRates: {},
   resumeWatch: {
     ...DEFAULT_RESUME_WATCH_SETTINGS,
     targetFolderIds: [],
@@ -601,6 +610,8 @@ export interface ExtensionSettings {
   customNotifications: CustomNotificationSettings;
   /** ヘッダーの「＋ 作成」ボタンを非表示にするか */
   hideCreateButton: boolean;
+  /** 動画タブを開いたときに自動再生せず停止したままにするか */
+  pauseVideoOnTabOpen: boolean;
   /** YouTube プレイヤー拡張機能の設定 */
   player: PlayerSettings;
   /** ランダム再生フィルタプリセット一覧 */
@@ -632,6 +643,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   tagCollection: { autoCollect: true, maxEntries: 1000, tags: [], videos: {} },
   customNotifications: { ...DEFAULT_CUSTOM_NOTIFICATIONS, channelKeys: [], keywords: [], seenVideoIds: [] },
   hideCreateButton: false,
+  pauseVideoOnTabOpen: false,
   player: {
     ...DEFAULT_PLAYER_SETTINGS,
     floatComments: { ...DEFAULT_PLAYER_SETTINGS.floatComments },
@@ -649,6 +661,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
       channelGainOffsets: {},
     },
     autoProfiles: [],
+    channelPlaybackRates: {},
     resumeWatch: {
       ...DEFAULT_RESUME_WATCH_SETTINGS,
       targetFolderIds: [],

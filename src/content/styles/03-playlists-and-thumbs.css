@@ -356,6 +356,52 @@ html[dark] .ytc-pl-count {
   min-width: 0;
 }
 
+.ytc-pl-card[draggable='true'] {
+  cursor: grab;
+}
+
+.ytc-pl-card[draggable='true']:active {
+  cursor: grabbing;
+}
+
+.ytc-pl-card.ytc-pl-card-dragging {
+  opacity: 0.4;
+}
+
+.ytc-pl-card.ytc-pl-card-drag-over {
+  outline: 2px solid #3b82f6;
+  outline-offset: 4px;
+  border-radius: 12px;
+}
+
+.ytc-pl-sort-select {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  background: rgba(255, 255, 255, 0.9);
+  color: #0f172a;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+}
+
+.ytc-pl-sort-select:hover {
+  border-color: rgba(15, 23, 42, 0.3);
+}
+
+html[dark] .ytc-pl-sort-select {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(30, 30, 30, 0.92);
+  color: #f1f1f1;
+}
+
+html[dark] .ytc-pl-sort-select:hover {
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
 .ytc-pl-thumb {
   position: relative;
   display: block;
@@ -780,6 +826,10 @@ html[data-ytc-dummy-thumbnails='true'] ytm-shorts-lockup-view-model-v2 img:not([
 
 
 /* ===== サムネイル左下・再生リスト直接登録ボタン ===== */
+yt-thumbnail-view-model:has(> .ytc-quick-pl-btn) {
+  position: relative;
+}
+
 .ytc-quick-pl-btn {
   position: absolute;
   left: 6px;

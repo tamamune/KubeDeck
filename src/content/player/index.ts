@@ -1,5 +1,6 @@
 import { ExtensionSettings } from '../../shared/types';
 import { resetAudioEnhancer } from './audioEnhancer';
+import { onAutoPauseNavigateStart, updateAutoPauseOnOpen } from './autoPauseOnOpen';
 import { resetCustomEndscreen, updateCustomEndscreen } from './customEndscreen';
 import { resetDocumentPip, updateDocumentPip } from './documentPip';
 import { resetFloatComments, updateFloatComments } from './floatComments';
@@ -21,6 +22,11 @@ import { resetSponsorBlock, updateSponsorBlock } from './sponsorBlock';
 import { resetSubtitleAuto, updateSubtitleAuto } from './subtitleAuto';
 import { resetTimestamps, updateTimestamps } from './timestamps';
 import { getCurrentWatchVideoId } from './types';
+import {
+  refreshWatchFolderButton,
+  resetWatchFolderButton,
+  updateWatchFolderButton,
+} from './watchFolderButton';
 import { updateWatchReminders } from './watchReminders';
 import {
   resetWatchStatsTracker,
@@ -54,6 +60,7 @@ export function applyPlayerFeatures(
       resetWatchStatsTracker();
       resetResumeWatchManager();
       resetPlayerSettingsPanel();
+      resetWatchFolderButton();
     }
     document.documentElement.dataset.ytcCustomEndscreen = 'false';
     return;
@@ -62,23 +69,29 @@ export function applyPlayerFeatures(
   activeVideoId = videoId;
   updatePlayerProfileManager(videoId, settings, () => {
     refreshPlayerSettingsPanel();
+    refreshWatchFolderButton();
   });
   updateTimestamps(videoId, settings.player);
   updateFloatComments(videoId, settings.player, updateSettings);
-  updateSubtitleAuto(videoId, settings.player);
+  updateSubtitleAuto(videoId, settings.player, () => {
+    refreshPlayerSettingsPanel();
+  });
   updateCustomEndscreen(videoId, settings);
   updateSponsorBlock(videoId, settings.player);
   updateMiniPlayer(videoId, settings.player);
   updateDocumentPip(videoId, settings, updateSettings);
   updateWatchStatsTracker(videoId);
   updateResumeWatchManager(videoId, settings);
+  updateAutoPauseOnOpen(videoId, settings.pauseVideoOnTabOpen);
   updatePlayerSettingsPanel(videoId, settings, updateSettings);
+  updateWatchFolderButton(videoId, settings, updateSettings);
 }
 
 /**
  * ページ遷移開始時のクリーンアップ
  */
 export function onPlayerNavigateStart(): void {
+  onAutoPauseNavigateStart();
   resetTimestamps();
   resetFloatComments();
   resetSubtitleAuto();
@@ -91,6 +104,7 @@ export function onPlayerNavigateStart(): void {
   resetWatchStatsTracker();
   resetResumeWatchManager();
   resetPlayerSettingsPanel();
+  resetWatchFolderButton();
 }
 
 /**

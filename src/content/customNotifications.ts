@@ -157,7 +157,7 @@ function showNotificationToast(item: MatchedNotificationItem): void {
   toast.addEventListener('click', () => {
     removeToastElement(toast);
     if (item.video.watchUrl && item.video.watchUrl !== '#') {
-      location.href = item.video.watchUrl;
+      window.open(item.video.watchUrl, '_blank', 'noopener,noreferrer');
     }
   });
 

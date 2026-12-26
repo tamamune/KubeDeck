@@ -169,6 +169,25 @@ html[dark] .ytc-sw-count-badge {
   background: #dc2626;
 }
 
+.ytc-sw-thumb.has-progress .ytc-sw-duration-badge {
+  bottom: 8px;
+}
+
+.ytc-sw-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.3);
+  pointer-events: none;
+}
+
+.ytc-sw-progress-fill {
+  height: 100%;
+  background: #ff0000;
+}
+
 .ytc-sw-meta {
   display: flex;
   flex-direction: column;

@@ -37,6 +37,7 @@ const CARD_SELECTORS = [
   'ytd-compact-video-renderer',
   'ytd-grid-video-renderer',
   'ytd-playlist-video-renderer',
+  'yt-lockup-view-model',
   '#ytc-sub-weekly-view .ytc-sw-card',
   '#ytc-sub-folder-feed-page .ytc-sff-card',
   '#ytc-custom-page .ytc-pl-card',
@@ -139,10 +140,16 @@ interface FolderLookup {
 }
 
 const addedVideoIds = new Set<string>();
+const addedVideoSetIds = new Map<string, string>();
+const recentLocalMutations = new Map<string, { added: boolean; at: number }>();
+const LOCAL_MUTATION_GUARD_MS = 4000;
 let lookupLoadingStarted = false;
 let lastTargetPlaylistId = '';
+let lastTargetPlaylistTitle = '';
 let loadedPlaylistId = '';
 let loadingPlaylistId = '';
+let syncGeneration = 0;
+let playlistSyncListenersBound = false;
 
 let cachedFoldersRef: SubscriptionFolder[] | null = null;
 let cachedSubChannelsLen = -1;
@@ -374,22 +381,92 @@ function syncFolderBadge(
 }
 
 /**
+ * 対象再生リスト変更時にキャッシュ状態を初期化する
+ */
+function resetTargetPlaylistState(playlistId: string, playlistTitle: string): void {
+  if (playlistId !== lastTargetPlaylistId) {
+    lastTargetPlaylistId = playlistId;
+    loadedPlaylistId = '';
+    loadingPlaylistId = '';
+    addedVideoIds.clear();
+    addedVideoSetIds.clear();
+    recentLocalMutations.clear();
+    syncGeneration++;
+  }
+  lastTargetPlaylistTitle = playlistTitle;
+}
+
+/**
+ * ページ上のすべてのクイック登録ボタンの表示状態を最新化する
+ */
+function refreshAllQuickAddButtons(): void {
+  document.querySelectorAll<HTMLButtonElement>(`.${QUICK_ADD_BTN_CLASS}`).forEach((el) => {
+    const vId = el.dataset.ytcVideoId ?? '';
+    if (!vId) return;
+    syncQuickAddButtonVisual(
+      el,
+      addedVideoIds.has(vId),
+      lastTargetPlaylistId,
+      lastTargetPlaylistTitle,
+    );
+  });
+}
+
+/**
  * 登録先再生リストの既存動画IDを取得し、登録済みチェックマークを同期する
  */
-function syncTargetPlaylistMembership(playlistId: string, onLoaded?: () => void): void {
-  if (!playlistId || loadedPlaylistId === playlistId || loadingPlaylistId === playlistId) {
-    return;
-  }
+function syncTargetPlaylistMembership(
+  playlistId: string,
+  onLoaded?: () => void,
+  force = false,
+): void {
+  if (!playlistId) return;
+  if (!force && loadedPlaylistId === playlistId) return;
+  if (loadingPlaylistId === playlistId) return;
+
+  const gen = ++syncGeneration;
   loadingPlaylistId = playlistId;
   void fetchPlaylistVideos(playlistId)
     .then((videos) => {
-      if (lastTargetPlaylistId !== playlistId) return;
+      if (lastTargetPlaylistId !== playlistId || gen !== syncGeneration) return;
       loadedPlaylistId = playlistId;
+
+      const nextIds = new Set<string>();
+      const nextSetIds = new Map<string, string>();
       for (const v of videos) {
-        if (v.videoId) {
-          addedVideoIds.add(v.videoId);
+        if (!v.videoId) continue;
+        nextIds.add(v.videoId);
+        if (v.setVideoId) {
+          nextSetIds.set(v.videoId, v.setVideoId);
         }
       }
+
+      // 直近のローカル操作がサーバー反映遅延で巻き戻らないよう保護する
+      const now = Date.now();
+      for (const [vId, mutation] of recentLocalMutations.entries()) {
+        if (now - mutation.at > LOCAL_MUTATION_GUARD_MS) {
+          recentLocalMutations.delete(vId);
+          continue;
+        }
+        const serverHas = nextIds.has(vId);
+        if (serverHas === mutation.added) {
+          recentLocalMutations.delete(vId);
+          continue;
+        }
+        if (mutation.added) {
+          nextIds.add(vId);
+        } else {
+          nextIds.delete(vId);
+          nextSetIds.delete(vId);
+        }
+      }
+
+      addedVideoIds.clear();
+      nextIds.forEach((id) => addedVideoIds.add(id));
+      addedVideoSetIds.clear();
+      nextSetIds.forEach((setId, vId) => addedVideoSetIds.set(vId, setId));
+
+      refreshAllQuickAddButtons();
       onLoaded?.();
     })
     .catch(() => {
@@ -400,6 +477,88 @@ function syncTargetPlaylistMembership(playlistId: string, onLoaded?: () => void)
         loadingPlaylistId = '';
       }
     });
+}
+
+/**
+ * setVideoId を解決したうえで再生リスト削除イベントを発火する
+ */
+function dispatchRemoveWithSetVideoId(playlistId: string, videoId: string): void {
+  const knownSetVideoId = addedVideoSetIds.get(videoId);
+  addedVideoSetIds.delete(videoId);
+  if (knownSetVideoId) {
+    window.dispatchEvent(
+      new CustomEvent('ytc-remove-from-playlist', {
+        detail: { playlistId, videoId, setVideoId: knownSetVideoId },
+      }),
+    );
+    return;
+  }
+
+  void fetchPlaylistVideos(playlistId)
+    .then((videos) => {
+      const matched = videos.find((v) => v.videoId === videoId);
+      window.dispatchEvent(
+        new CustomEvent('ytc-remove-from-playlist', {
+          detail: matched?.setVideoId
+            ? { playlistId, videoId, setVideoId: matched.setVideoId }
+            : { playlistId, videoId },
+        }),
+      );
+    })
+    .catch(() => {
+      window.dispatchEvent(
+        new CustomEvent('ytc-remove-from-playlist', {
+          detail: { playlistId, videoId },
+        }),
+      );
+    });
+}
+
+/**
+ * 他UI（再生リストデッキ・YouTube標準メニュー等）からの変更を同期するリスナーを登録する
+ */
+function bindPlaylistSyncListeners(): void {
+  if (playlistSyncListenersBound) return;
+  playlistSyncListenersBound = true;
+
+  window.addEventListener('ytc-add-to-playlist', (e) => {
+    const detail = (e as CustomEvent<{ playlistId?: string; videoId?: string }>).detail;
+    if (!detail?.playlistId || !detail.videoId) return;
+    if (detail.playlistId !== lastTargetPlaylistId) return;
+
+    addedVideoIds.add(detail.videoId);
+    recentLocalMutations.set(detail.videoId, { added: true, at: Date.now() });
+    syncAllQuickAddButtonsForVideo(
+      detail.videoId,
+      true,
+      lastTargetPlaylistId,
+      lastTargetPlaylistTitle,
+    );
+  });
+
+  window.addEventListener('ytc-remove-from-playlist', (e) => {
+    const detail = (e as CustomEvent<{ playlistId?: string; videoId?: string }>).detail;
+    if (!detail?.playlistId || !detail.videoId) return;
+    if (detail.playlistId !== lastTargetPlaylistId) return;
+
+    addedVideoIds.delete(detail.videoId);
+    addedVideoSetIds.delete(detail.videoId);
+    recentLocalMutations.set(detail.videoId, { added: false, at: Date.now() });
+    syncAllQuickAddButtonsForVideo(
+      detail.videoId,
+      false,
+      lastTargetPlaylistId,
+      lastTargetPlaylistTitle,
+    );
+  });
+
+  window.addEventListener('ytc-playlist-mutated', (e) => {
+    const detail = (e as CustomEvent<{ playlistId?: string } | undefined>).detail;
+    if (!lastTargetPlaylistId) return;
+    if (detail?.playlistId && detail.playlistId !== lastTargetPlaylistId) return;
+
+    syncTargetPlaylistMembership(lastTargetPlaylistId, latestLookupLoadedCallback, true);
+  });
 }
 
 /**
@@ -451,7 +610,9 @@ function getThumbnailHost(card: HTMLElement): HTMLElement | null {
   }
   return (
     card.querySelector<HTMLElement>('ytd-thumbnail') ??
-    card.querySelector<HTMLElement>('yt-thumbnail-view-model')
+    card.querySelector<HTMLElement>('yt-thumbnail-view-model') ??
+    card.querySelector<HTMLElement>('a.yt-lockup-view-model__content-image') ??
+    card.querySelector<HTMLElement>('a.yt-lockup-view-model-wiz__content-image')
   );
 }
 
@@ -533,11 +694,8 @@ export function attachQuickAddButton(
   settings: ExtensionSettings,
   onLoaded?: () => void,
 ): void {
-  if (settings.quickAddPlaylistId !== lastTargetPlaylistId) {
-    lastTargetPlaylistId = settings.quickAddPlaylistId;
-    loadedPlaylistId = '';
-    addedVideoIds.clear();
-  }
+  bindPlaylistSyncListeners();
+  resetTargetPlaylistState(settings.quickAddPlaylistId, settings.quickAddPlaylistTitle);
   if (settings.quickAddPlaylistEnabled && settings.quickAddPlaylistId) {
     syncTargetPlaylistMembership(settings.quickAddPlaylistId, onLoaded);
   }
@@ -590,21 +748,19 @@ function ensureQuickAddButton(
       if (!vId || !btn) return;
 
       if (addedVideoIds.has(vId)) {
-        window.dispatchEvent(
-          new CustomEvent('ytc-remove-from-playlist', {
-            detail: { playlistId: targetId, videoId: vId },
-          }),
-        );
+        recentLocalMutations.set(vId, { added: false, at: Date.now() });
         addedVideoIds.delete(vId);
         syncAllQuickAddButtonsForVideo(vId, false, targetId, targetTitle);
+        dispatchRemoveWithSetVideoId(targetId, vId);
       } else {
+        recentLocalMutations.set(vId, { added: true, at: Date.now() });
+        addedVideoIds.add(vId);
+        syncAllQuickAddButtonsForVideo(vId, true, targetId, targetTitle);
         window.dispatchEvent(
           new CustomEvent('ytc-add-to-playlist', {
             detail: { playlistId: targetId, videoId: vId },
           }),
         );
-        addedVideoIds.add(vId);
-        syncAllQuickAddButtonsForVideo(vId, true, targetId, targetTitle);
       }
     });
     thumbHost.appendChild(btn);
@@ -634,12 +790,9 @@ export function applyThumbnailEnhancements(
     latestLookupLoadedCallback = onLookupLoaded;
   }
   const isFullDocument = root === document;
+  bindPlaylistSyncListeners();
   // 登録先再生リストが切り替わったら追加済みマークをリセットする
-  if (settings.quickAddPlaylistId !== lastTargetPlaylistId) {
-    lastTargetPlaylistId = settings.quickAddPlaylistId;
-    loadedPlaylistId = '';
-    addedVideoIds.clear();
-  }
+  resetTargetPlaylistState(settings.quickAddPlaylistId, settings.quickAddPlaylistTitle);
 
   if (settings.quickAddPlaylistEnabled && settings.quickAddPlaylistId) {
     syncTargetPlaylistMembership(settings.quickAddPlaylistId, onLookupLoaded);
@@ -692,6 +845,15 @@ export function applyThumbnailEnhancements(
   cards.forEach((card) => {
     // 入れ子になったショートカード（v2 内の lockup 等）の二重処理を防止する
     if (isShortsCard(card) && card.parentElement?.closest(SHORTS_CARD_SELECTOR)) {
+      return;
+    }
+    // 親カード内の yt-lockup-view-model の二重処理を防止する
+    if (
+      card.matches('yt-lockup-view-model') &&
+      card.parentElement?.closest(
+        'ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, ytd-grid-video-renderer, ytd-playlist-video-renderer',
+      )
+    ) {
       return;
     }
 

@@ -448,6 +448,60 @@ function handleGetCaptionState(): PlayerCaptionState {
   };
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function getCaptionTracksFromPlayerResponse(player: YtMoviePlayerElement): YtCaptionTrack[] {
+  const win = window as unknown as { ytInitialPlayerResponse?: Record<string, unknown> };
+  const candidates: Array<Record<string, unknown> | undefined> = [
+    player.getPlayerResponse?.(),
+    win.ytInitialPlayerResponse,
+  ];
+  for (const resp of candidates) {
+    const captions = isObj(resp?.captions) ? resp?.captions : null;
+    const renderer =
+      captions && isObj(captions.playerCaptionsTracklistRenderer)
+        ? captions.playerCaptionsTracklistRenderer
+        : null;
+    const rawTracks = renderer && Array.isArray(renderer.captionTracks) ? renderer.captionTracks : [];
+    if (rawTracks.length > 0) {
+      return rawTracks.filter((t): t is YtCaptionTrack => isObj(t));
+    }
+  }
+  return [];
+}
+
+/**
+ * captions モジュールをロードして字幕トラック一覧を取得できるまで待機する
+ */
+async function waitForCaptionTracklist(
+  player: YtMoviePlayerElement,
+  maxWaitMs = 1200,
+): Promise<YtCaptionTrack[]> {
+  try {
+    player.loadModule?.('captions');
+  } catch {
+    // 無視
+  }
+
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() <= deadline) {
+    try {
+      const rawList = player.getOption?.('captions', 'tracklist');
+      if (Array.isArray(rawList) && rawList.length > 0) {
+        return rawList as YtCaptionTrack[];
+      }
+    } catch {
+      // 無視
+    }
+    if (Date.now() + 100 > deadline) break;
+    await delay(100);
+  }
+
+  return getCaptionTracksFromPlayerResponse(player);
+}
+
 /**
  * 字幕をOFFにする
  */
@@ -459,86 +513,63 @@ function handleSetSubtitlesOff(): PlayerCaptionState {
   }
   try {
     player?.setOption?.('captions', 'track', {});
-    player?.unloadModule?.('captions');
   } catch {
     // 無視
   }
+  return handleGetCaptionState();
+}
+
+/**
+ * 指定トラックを字幕として適用し、200ms 後に反映確認・必要時のみ再適用する
+ */
+async function applyCaptionTrack(
+  player: YtMoviePlayerElement,
+  target: YtCaptionTrack,
+  expectedLang: string,
+  expectTranslated: boolean,
+): Promise<PlayerCaptionState> {
+  try {
+    player.setOption?.('captions', 'track', target);
+  } catch {
+    // 無視
+  }
+
+  await delay(200);
+
+  const btn = getSubtitlesButton();
+  if (btn && !btn.disabled && btn.getAttribute('aria-pressed') !== 'true') {
+    btn.click();
+  }
+
+  const current = handleGetCaptionState();
+  const langMismatch = expectTranslated
+    ? !current.isAutoTranslated
+    : current.languageCode !== expectedLang && !current.isAutoTranslated;
+  if (langMismatch) {
+    try {
+      player.setOption?.('captions', 'track', target);
+    } catch {
+      // 無視
+    }
+  }
+
   return handleGetCaptionState();
 }
 
 /**
  * 字幕をONにし、日本語字幕（なければ日本語自動翻訳）を選択する
  */
-function handleSetSubtitlesJapanese(): PlayerCaptionState {
-  const player = getPlayer();
-  if (!player) return handleGetCaptionState();
-
-  try {
-    player.loadModule?.('captions');
-  } catch {
-    // 無視
-  }
-
-  let tracklist: YtCaptionTrack[] = [];
-  try {
-    const rawList = player.getOption?.('captions', 'tracklist');
-    if (Array.isArray(rawList)) {
-      tracklist = rawList as YtCaptionTrack[];
-    }
-  } catch {
-    // 無視
-  }
-
-  if (tracklist.length > 0) {
-    // 1. 手動の日本語字幕を優先
-    const manualJa = tracklist.find(
-      (t) => normalizeLangCode(t.languageCode ?? '') === 'ja' && t.kind !== 'asr',
-    );
-    // 2. 自動生成の日本語字幕
-    const asrJa = tracklist.find(
-      (t) => normalizeLangCode(t.languageCode ?? '') === 'ja' && t.kind === 'asr',
-    );
-
-    if (manualJa || asrJa) {
-      const target = manualJa ?? asrJa!;
-      try {
-        player.setOption?.('captions', 'track', target);
-      } catch {
-        // 無視
-      }
-    } else {
-      // 3. デフォルト（または先頭）トラックを日本語自動翻訳で表示
-      const base = tracklist.find((t) => t.is_default) ?? tracklist[0];
-      const translatedTrack: YtCaptionTrack = {
-        ...base,
-        translationLanguage: {
-          languageCode: 'ja',
-          languageName: '日本語',
-        },
-      };
-      try {
-        player.setOption?.('captions', 'track', translatedTrack);
-      } catch {
-        // 無視
-      }
-    }
-  }
-
-  const btn = getSubtitlesButton();
-  if (btn && btn.getAttribute('aria-pressed') !== 'true') {
-    btn.click();
-  }
-
-  return handleGetCaptionState();
+async function handleSetSubtitlesJapanese(): Promise<PlayerCaptionState> {
+  return handleSetSubtitlesLanguage('ja', false);
 }
 
 /**
  * 指定言語（または自動翻訳）で字幕をONにする
  */
-function handleSetSubtitlesLanguage(
+async function handleSetSubtitlesLanguage(
   languageCode: string,
   autoTranslate: boolean,
-): PlayerCaptionState {
+): Promise<PlayerCaptionState> {
   const player = getPlayer();
   if (!player) return handleGetCaptionState();
 
@@ -550,53 +581,53 @@ function handleSetSubtitlesLanguage(
     // 無視
   }
 
-  let tracklist: YtCaptionTrack[] = [];
-  try {
-    const rawList = player.getOption?.('captions', 'tracklist');
-    if (Array.isArray(rawList)) {
-      tracklist = rawList as YtCaptionTrack[];
-    }
-  } catch {
-    // 無視
+  // setOption 後のクリックによる上書きを防ぐため、先に字幕ボタンを ON にする
+  const btn = getSubtitlesButton();
+  if (btn && !btn.disabled && btn.getAttribute('aria-pressed') !== 'true') {
+    btn.click();
   }
 
-  if (tracklist.length > 0) {
-    if (autoTranslate) {
+  const tracklist = await waitForCaptionTracklist(player, 1200);
+  if (tracklist.length === 0) {
+    return handleGetCaptionState();
+  }
+
+  let target: YtCaptionTrack;
+  let expectTranslated = false;
+
+  if (autoTranslate) {
+    const base = tracklist.find((t) => t.is_default) ?? tracklist[0];
+    target = {
+      ...base,
+      translationLanguage: {
+        languageCode: targetLang,
+        languageName: targetLang === 'ja' ? '日本語' : targetLang,
+      },
+    };
+    expectTranslated = true;
+  } else {
+    const manual = tracklist.find(
+      (t) => normalizeLangCode(t.languageCode ?? '') === targetLang && t.kind !== 'asr',
+    );
+    const asr = tracklist.find(
+      (t) => normalizeLangCode(t.languageCode ?? '') === targetLang && t.kind === 'asr',
+    );
+    if (manual || asr) {
+      target = (manual ?? asr)!;
+    } else {
       const base = tracklist.find((t) => t.is_default) ?? tracklist[0];
-      const translatedTrack: YtCaptionTrack = {
+      target = {
         ...base,
         translationLanguage: {
           languageCode: targetLang,
           languageName: targetLang === 'ja' ? '日本語' : targetLang,
         },
       };
-      try {
-        player.setOption?.('captions', 'track', translatedTrack);
-      } catch {
-        // 無視
-      }
-    } else {
-      const manual = tracklist.find(
-        (t) => normalizeLangCode(t.languageCode ?? '') === targetLang && t.kind !== 'asr',
-      );
-      const asr = tracklist.find(
-        (t) => normalizeLangCode(t.languageCode ?? '') === targetLang && t.kind === 'asr',
-      );
-      const target = manual ?? asr ?? tracklist.find((t) => t.is_default) ?? tracklist[0];
-      try {
-        player.setOption?.('captions', 'track', target);
-      } catch {
-        // 無視
-      }
+      expectTranslated = true;
     }
   }
 
-  const btn = getSubtitlesButton();
-  if (btn && btn.getAttribute('aria-pressed') !== 'true') {
-    btn.click();
-  }
-
-  return handleGetCaptionState();
+  return applyCaptionTrack(player, target, targetLang, expectTranslated);
 }
 
 const QUALITY_ORDER = [
@@ -664,7 +695,7 @@ function handleSetPlaybackQuality(requested: string): { appliedQuality: string }
 /**
  * 字幕ON/OFFを切り替える
  */
-function handleToggleSubtitles(): PlayerCaptionState {
+async function handleToggleSubtitles(): Promise<PlayerCaptionState> {
   const btn = getSubtitlesButton();
   if (btn) {
     btn.click();
@@ -720,6 +751,42 @@ export function initPlayerMainBridge(): void {
       return;
     }
 
+    if (
+      msg.action === 'setSubtitlesJapanese' ||
+      msg.action === 'setSubtitlesLanguage' ||
+      msg.action === 'toggleSubtitles'
+    ) {
+      const promise =
+        msg.action === 'setSubtitlesJapanese'
+          ? handleSetSubtitlesJapanese()
+          : msg.action === 'setSubtitlesLanguage'
+            ? handleSetSubtitlesLanguage(
+                typeof msg.languageCode === 'string' ? msg.languageCode : 'ja',
+                Boolean(msg.autoTranslate),
+              )
+            : handleToggleSubtitles();
+      void Promise.resolve(promise)
+        .then((data) => {
+          const response: PlayerBridgeResponse = {
+            source: 'kubedeck-player-main',
+            requestId: msg.requestId!,
+            ok: true,
+            data,
+          };
+          window.postMessage(response, '*');
+        })
+        .catch((err) => {
+          const response: PlayerBridgeResponse = {
+            source: 'kubedeck-player-main',
+            requestId: msg.requestId!,
+            ok: false,
+            error: err instanceof Error ? err.message : '字幕操作に失敗しました。',
+          };
+          window.postMessage(response, '*');
+        });
+      return;
+    }
+
     let response: PlayerBridgeResponse;
     try {
       let data: unknown;
@@ -732,18 +799,6 @@ export function initPlayerMainBridge(): void {
           break;
         case 'setSubtitlesOff':
           data = handleSetSubtitlesOff();
-          break;
-        case 'setSubtitlesJapanese':
-          data = handleSetSubtitlesJapanese();
-          break;
-        case 'setSubtitlesLanguage':
-          data = handleSetSubtitlesLanguage(
-            typeof msg.languageCode === 'string' ? msg.languageCode : 'ja',
-            Boolean(msg.autoTranslate),
-          );
-          break;
-        case 'toggleSubtitles':
-          data = handleToggleSubtitles();
           break;
         case 'setPlaybackQuality':
           data = handleSetPlaybackQuality(typeof msg.quality === 'string' ? msg.quality : 'auto');

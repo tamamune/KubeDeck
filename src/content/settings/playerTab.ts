@@ -16,6 +16,7 @@ import {
   el,
   SettingsTabContext,
 } from './helpers';
+import { buildPlayerProfilesSection } from './playerProfilesSection';
 
 export interface PlayerTabState {
   playlists: PlaylistSummary[] | null;
@@ -416,34 +417,10 @@ export function buildPlayerTab(
   audioCard.appendChild(breakRow);
   container.appendChild(audioCard);
 
-  // 6. 保存済み自動プロファイル一覧（折りたたみ）
-  if (p.autoProfiles.length > 0) {
-    const { details: profDetails, body: profBody } = createCollapsibleCard(
-      `保存済み自動プロファイル（${p.autoProfiles.length} 件）`,
-      '各チャンネル・フォルダのクイック設定から保存した再生設定です。',
-      false,
-    );
-    for (const prof of p.autoProfiles) {
-      const row = el('div', 'ytc-modal-setting-row');
-      const info = el('div', 'ytc-modal-setting-info');
-      const typeLabel = prof.targetType === 'channel' ? 'チャンネル' : 'フォルダ';
-      info.append(
-        el('div', 'ytc-modal-setting-label', `${typeLabel}: ${prof.targetId}`),
-        el(
-          'div',
-          'ytc-modal-setting-help',
-          `速度: ${prof.playbackRate ?? '標準'}x / 字幕: ${prof.subtitleMode ?? 'inherit'}`,
-        ),
-      );
-      const delBtn = el('button', 'ytc-modal-btn is-danger', '削除');
-      delBtn.type = 'button';
-      delBtn.addEventListener('click', () => {
-        updatePlayer({ autoProfiles: p.autoProfiles.filter((item) => item.id !== prof.id) });
-      });
-      row.append(info, delBtn);
-      profBody.appendChild(row);
-    }
-    container.appendChild(profDetails);
+  // 6. 保存済み自動プロファイル一覧（別モジュールへ分割）
+  const profilesSection = buildPlayerProfilesSection(ctx);
+  if (profilesSection) {
+    container.appendChild(profilesSection);
   }
 
   return container;

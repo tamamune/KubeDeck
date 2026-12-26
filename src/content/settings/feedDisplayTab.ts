@@ -6,6 +6,7 @@ import { getEffectiveSmartFolders, openSmartFolderEditorModal } from '../smartFo
 import {
   createCard,
   createCollapsibleCard,
+  createSelectRow,
   createStepperRow,
   createToggleRow,
   el,
@@ -72,6 +73,18 @@ export function buildFeedDisplayTab(
       settings.hideCreateButton,
       (hideCreateButton) => updateSettings({ hideCreateButton }),
     ),
+  );
+  layoutCard.appendChild(
+    createSelectRow<'play' | 'pause'>({
+      label: '動画タブを開いたときの動作',
+      help: '新しいタブやURL直開きで動画ページを開いた際、自動再生するか一時停止したままにするかを選びます。',
+      value: settings.pauseVideoOnTabOpen ? 'pause' : 'play',
+      options: [
+        { value: 'play', label: '再生する（標準）' },
+        { value: 'pause', label: '停止したままにする' },
+      ],
+      onChange: (val) => updateSettings({ pauseVideoOnTabOpen: val === 'pause' }),
+    }),
   );
   container.appendChild(layoutCard);
 

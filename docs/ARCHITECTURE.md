@@ -46,7 +46,8 @@
 - `src/content/settings/helpers.ts`：設定モーダル各タブ共通のUIビルダー（カード・折りたたみカード・トグル行・ステッパー行・セレクト行・日時フォーマット）
 - `src/content/settings/feedDisplayTab.ts`：タブ1「表示・フィード」（グリッド列数、ヘッダー作成ボタン非表示、ノイズ非表示、スマートフォルダ管理、サムネイル補助・L字ライン、開発テスト用ダミーサムネイル）
 - `src/content/settings/channelsNotifTab.ts`：タブ2「チャンネル・通知」（登録チャンネル同期、カスタム通知、消化キュープリセット、AI連携設定）
-- `src/content/settings/playerTab.ts`：タブ3「プレイヤー」（フロートコメント、自動字幕、タイムスタンプ、Canvasミニプレイヤー、Document PiP、SponsorBlock、カスタム終了画面、続きから再生、次パート検知、音声エンハンサー、プロファイル一覧、リマインダー）
+- `src/content/settings/playerTab.ts`：タブ3「プレイヤー」（フロートコメント、自動字幕、タイムスタンプ、Canvasミニプレイヤー、Document PiP、SponsorBlock、カスタム終了画面、続きから再生、次パート検知、音声エンハンサー、リマインダー）
+- `src/content/settings/playerProfilesSection.ts`：設定モーダル内の保存済み自動プロファイル一覧（チャンネル名解決・別タブリンク・インライン編集・削除）
 - `src/content/settings/tagsStatsTab.ts`：タブ4「タグ・統計」（収集タグ管理・動画タグ自動収集設定／視聴統計ダッシュボードのサブタブ切替）
 - `src/content/settings/driveSyncTab.ts`：タブ5「データ・同期」（Google Drive 同期ステータス・復元/保存・同期範囲確認・OAuth 2.0 接続設定）
 
@@ -77,6 +78,8 @@
 - `src/content/player/audioEnhancer.ts`：Web Audio API による音量ノーマライズ・ナイトモード・ブースト・チャンネル別音量補正モジュール
 - `src/content/player/playerProfileManager.ts`：チャンネル／フォルダ別のプレイヤー自動プロファイル解決・適用モジュール
 - `src/content/player/playerSettingsPanel.ts`：YouTube プレイヤー右下ツールバーに埋め込む軽量「KubeDeck クイック設定」ポップアップ（PiP起動・字幕切替・位置ピン留め・主要トグル・全設定リンク）
+- `src/content/player/watchFolderButton.ts`：視聴ページ（`/watch`）およびチャンネルページのアクション行に埋め込むフォルダ登録ボタン・複数選択／新規作成ポップオーバー
+- `src/content/player/autoPauseOnOpen.ts`：新しいタブやURL直開きで動画ページを開いた際の自動再生抑止（手動操作で解除）
 - `src/content/player/commentFetcherMain.ts`：MAIN ワールドで YouTube 内部 API（`/youtubei/v1/next`）から視聴動画のコメント一覧を取得するモジュール
 
 ## `src/shared/`

@@ -1,3 +1,4 @@
+import { loadResumeWatchList } from '../shared/storage';
 import { ExtensionSettings, SmartFolderDefinition } from '../shared/types';
 import { applyDummyThumbnails } from './dummyThumbnails';
 import {
@@ -27,6 +28,70 @@ let visibleDateCount = INITIAL_VISIBLE_DATES;
 let loadMoreObserver: IntersectionObserver | null = null;
 let latestSettings: ExtensionSettings | null = null;
 let latestUpdateCallback: ((patch: Partial<ExtensionSettings>) => void) | null = null;
+const resumeProgressMap = new Map<string, number>();
+let resumeProgressLoaded = false;
+let resumeProgressLoading = false;
+let resumeProgressSig = '';
+
+/**
+ * ローカル保存された視聴中リストから動画ごとの進捗率（0〜100）を読み込む
+ */
+function ensureResumeProgressLoaded(settings: ExtensionSettings): void {
+  if (resumeProgressLoaded || resumeProgressLoading) return;
+  resumeProgressLoading = true;
+  const maxEntries = settings.player?.resumeWatch?.maxEntries ?? 50;
+  void loadResumeWatchList(maxEntries)
+    .then((entries) => {
+      resumeProgressMap.clear();
+      const parts: string[] = [];
+      for (const entry of entries) {
+        if (!entry.videoId || entry.durationSec <= 0 || entry.currentTimeSec <= 0) continue;
+        const pct = Math.min(
+          100,
+          Math.max(0, Math.round((entry.currentTimeSec / entry.durationSec) * 100)),
+        );
+        if (pct > 0) {
+          resumeProgressMap.set(entry.videoId, pct);
+          parts.push(`${entry.videoId}:${pct}`);
+        }
+      }
+      const nextSig = parts.join(',');
+      const changed = nextSig !== resumeProgressSig;
+      resumeProgressSig = nextSig;
+      resumeProgressLoaded = true;
+      if (changed) {
+        lastRenderKey = '';
+        const currentContainer = document.getElementById(WEEKLY_VIEW_ID);
+        if (currentContainer && document.documentElement.dataset.ytcSubWeeklyActive === 'true') {
+          const s = latestSettings ?? settings;
+          const sf = s.feedFilter.activeSmartFolderId
+            ? getEffectiveSmartFolders(s).find(
+                (f) => f.id === s.feedFilter.activeSmartFolderId && f.enabled,
+              ) ?? null
+            : null;
+          if (sf) renderWeeklyView(currentContainer, s, sf);
+        }
+      }
+    })
+    .finally(() => {
+      resumeProgressLoading = false;
+    });
+}
+
+/**
+ * 動画の視聴進捗率（0〜100）を返す。ローカルの視聴中リストを優先し、YouTube取得値へフォールバックする
+ */
+function getVideoWatchPercent(video: SubscriptionVideoItem): number {
+  const localPct = resumeProgressMap.get(video.videoId);
+  const raw =
+    typeof localPct === 'number' && localPct > 0
+      ? localPct
+      : typeof video.watchedPercent === 'number' && Number.isFinite(video.watchedPercent)
+        ? video.watchedPercent
+        : 0;
+  if (raw <= 0) return 0;
+  return Math.min(100, Math.round(raw));
+}
 
 /**
  * 自動追加表示用の IntersectionObserver を解除する
@@ -145,6 +210,76 @@ function groupVideosByDate(
 }
 
 /**
+ * 動画1件分のカード要素を生成する
+ */
+function createVideoCard(video: SubscriptionVideoItem): HTMLElement {
+  const card = document.createElement('article');
+  card.className = 'ytc-sw-card';
+  card.dataset.ytcVideoId = video.videoId;
+  card.dataset.ytcVideoTitle = video.title;
+
+  const thumbLink = document.createElement('a');
+  thumbLink.className = 'ytc-sw-thumb';
+  thumbLink.href = video.watchUrl;
+  thumbLink.setAttribute('aria-label', video.title);
+
+  const img = document.createElement('img');
+  img.src = video.thumbnailUrl;
+  img.alt = video.title;
+  img.loading = 'lazy';
+  thumbLink.appendChild(img);
+
+  // サムネイル左上にアップロード年月日を表示
+  const dateBadge = document.createElement('span');
+  dateBadge.className = 'ytc-sw-date-badge';
+  dateBadge.textContent = video.uploadDateKey;
+  thumbLink.appendChild(dateBadge);
+
+  if (video.durationText) {
+    const durBadge = document.createElement('span');
+    durBadge.className = `ytc-sw-duration-badge${video.isLive ? ' is-live' : ''}`;
+    durBadge.textContent = video.durationText;
+    thumbLink.appendChild(durBadge);
+  }
+
+  const watchedPct = getVideoWatchPercent(video);
+  if (watchedPct > 0) {
+    thumbLink.classList.add('has-progress');
+    const progressTrack = document.createElement('div');
+    progressTrack.className = 'ytc-sw-progress-track';
+    progressTrack.title = `視聴進捗 ${watchedPct}%`;
+    const progressFill = document.createElement('div');
+    progressFill.className = 'ytc-sw-progress-fill';
+    progressFill.style.width = `${watchedPct}%`;
+    progressTrack.appendChild(progressFill);
+    thumbLink.appendChild(progressTrack);
+  }
+
+  const meta = document.createElement('div');
+  meta.className = 'ytc-sw-meta';
+
+  const videoTitle = document.createElement('a');
+  videoTitle.className = 'ytc-sw-video-title';
+  videoTitle.href = video.watchUrl;
+  videoTitle.title = video.title;
+  videoTitle.textContent = video.title;
+
+  const channelLink = document.createElement('a');
+  channelLink.className = 'ytc-sw-channel';
+  channelLink.href = video.channelUrl || video.watchUrl;
+  channelLink.textContent = video.channelName;
+
+  const subLine = document.createElement('div');
+  subLine.className = 'ytc-sw-subline';
+  const parts = [video.viewsText, video.publishedText].filter(Boolean);
+  subLine.textContent = parts.join(' • ');
+
+  meta.append(videoTitle, channelLink, subLine);
+  card.append(thumbLink, meta);
+  return card;
+}
+
+/**
  * 過去7日間タイムラインのDOMを描画する
  */
 function renderWeeklyView(
@@ -154,6 +289,8 @@ function renderWeeklyView(
 ): void {
   disconnectLoadMoreObserver();
   container.innerHTML = '';
+
+  const shouldGroupByDate = activeSmartFolder?.params.groupByDate !== false;
 
   const header = document.createElement('div');
   header.className = 'ytc-sw-header';
@@ -187,36 +324,38 @@ function renderWeeklyView(
   const actions = document.createElement('div');
   actions.className = 'ytc-sw-actions';
 
-  const groups = groupVideosByDate(filtered);
+  const groups = shouldGroupByDate ? groupVideosByDate(filtered) : [];
 
-  const expandAllBtn = document.createElement('button');
-  expandAllBtn.type = 'button';
-  expandAllBtn.className = 'ytc-sw-refresh-btn';
-  expandAllBtn.textContent = 'すべて開く';
-  expandAllBtn.disabled = groups.length === 0;
-  expandAllBtn.addEventListener('click', () => {
-    const nextMap: Record<string, boolean> = { ...settings.collapsedSubscriptionDates };
-    for (const g of groups) {
-      nextMap[g.key] = false;
-    }
-    latestUpdateCallback?.({ collapsedSubscriptionDates: nextMap });
-  });
+  if (shouldGroupByDate) {
+    const expandAllBtn = document.createElement('button');
+    expandAllBtn.type = 'button';
+    expandAllBtn.className = 'ytc-sw-refresh-btn';
+    expandAllBtn.textContent = 'すべて開く';
+    expandAllBtn.disabled = groups.length === 0;
+    expandAllBtn.addEventListener('click', () => {
+      const nextMap: Record<string, boolean> = { ...settings.collapsedSubscriptionDates };
+      for (const g of groups) {
+        nextMap[g.key] = false;
+      }
+      latestUpdateCallback?.({ collapsedSubscriptionDates: nextMap });
+    });
 
-  const collapseAllBtn = document.createElement('button');
-  collapseAllBtn.type = 'button';
-  collapseAllBtn.className = 'ytc-sw-refresh-btn';
-  collapseAllBtn.textContent = 'すべて閉じる';
-  collapseAllBtn.disabled = groups.length === 0;
-  collapseAllBtn.addEventListener('click', () => {
-    dispatchTerminatePreview();
-    const nextMap: Record<string, boolean> = { ...settings.collapsedSubscriptionDates };
-    for (const g of groups) {
-      nextMap[g.key] = true;
-    }
-    latestUpdateCallback?.({ collapsedSubscriptionDates: nextMap });
-  });
+    const collapseAllBtn = document.createElement('button');
+    collapseAllBtn.type = 'button';
+    collapseAllBtn.className = 'ytc-sw-refresh-btn';
+    collapseAllBtn.textContent = 'すべて閉じる';
+    collapseAllBtn.disabled = groups.length === 0;
+    collapseAllBtn.addEventListener('click', () => {
+      dispatchTerminatePreview();
+      const nextMap: Record<string, boolean> = { ...settings.collapsedSubscriptionDates };
+      for (const g of groups) {
+        nextMap[g.key] = true;
+      }
+      latestUpdateCallback?.({ collapsedSubscriptionDates: nextMap });
+    });
 
-  actions.append(expandAllBtn, collapseAllBtn);
+    actions.append(expandAllBtn, collapseAllBtn);
+  }
   header.append(titleWrap, actions);
   container.appendChild(header);
 
@@ -241,6 +380,19 @@ function renderWeeklyView(
     empty.className = 'ytc-sw-status';
     empty.textContent = '過去7日間に該当する動画はありませんでした。';
     container.appendChild(empty);
+    return;
+  }
+
+  if (!shouldGroupByDate) {
+    const grid = document.createElement('div');
+    grid.className = 'ytc-sw-grid';
+    const sorted = [...filtered].sort((a, b) => a.ageSeconds - b.ageSeconds);
+    for (const video of sorted) {
+      grid.appendChild(createVideoCard(video));
+    }
+    container.appendChild(grid);
+    // ダミーサムネイル設定と連動
+    applyDummyThumbnails(settings.dummyThumbnails);
     return;
   }
 
@@ -286,57 +438,7 @@ function renderWeeklyView(
     grid.className = 'ytc-sw-grid';
 
     for (const video of group.items) {
-      const card = document.createElement('article');
-      card.className = 'ytc-sw-card';
-      card.dataset.ytcVideoId = video.videoId;
-      card.dataset.ytcVideoTitle = video.title;
-
-      const thumbLink = document.createElement('a');
-      thumbLink.className = 'ytc-sw-thumb';
-      thumbLink.href = video.watchUrl;
-      thumbLink.setAttribute('aria-label', video.title);
-
-      const img = document.createElement('img');
-      img.src = video.thumbnailUrl;
-      img.alt = video.title;
-      img.loading = 'lazy';
-      thumbLink.appendChild(img);
-
-      // サムネイル左上にアップロード年月日を表示
-      const dateBadge = document.createElement('span');
-      dateBadge.className = 'ytc-sw-date-badge';
-      dateBadge.textContent = video.uploadDateKey;
-      thumbLink.appendChild(dateBadge);
-
-      if (video.durationText) {
-        const durBadge = document.createElement('span');
-        durBadge.className = `ytc-sw-duration-badge${video.isLive ? ' is-live' : ''}`;
-        durBadge.textContent = video.durationText;
-        thumbLink.appendChild(durBadge);
-      }
-
-      const meta = document.createElement('div');
-      meta.className = 'ytc-sw-meta';
-
-      const videoTitle = document.createElement('a');
-      videoTitle.className = 'ytc-sw-video-title';
-      videoTitle.href = video.watchUrl;
-      videoTitle.title = video.title;
-      videoTitle.textContent = video.title;
-
-      const channelLink = document.createElement('a');
-      channelLink.className = 'ytc-sw-channel';
-      channelLink.href = video.channelUrl || video.watchUrl;
-      channelLink.textContent = video.channelName;
-
-      const subLine = document.createElement('div');
-      subLine.className = 'ytc-sw-subline';
-      const parts = [video.viewsText, video.publishedText].filter(Boolean);
-      subLine.textContent = parts.join(' • ');
-
-      meta.append(videoTitle, channelLink, subLine);
-      card.append(thumbLink, meta);
-      grid.appendChild(card);
+      grid.appendChild(createVideoCard(video));
     }
 
     section.appendChild(grid);
@@ -439,6 +541,8 @@ export function isSubscriptionWeeklyRefreshing(): boolean {
  */
 export function refreshSubscriptionWeeklyView(): void {
   if (!latestSettings || loading) return;
+  resumeProgressLoaded = false;
+  ensureResumeProgressLoaded(latestSettings);
   dispatchTerminatePreview();
   void loadAndRender(latestSettings, true);
 }
@@ -490,6 +594,8 @@ export function applySubscriptionWeeklyView(
     });
   }
 
+  ensureResumeProgressLoaded(settings);
+
   const richGrid = document.querySelector<HTMLElement>(
     'ytd-browse[page-subtype="home"] ytd-rich-grid-renderer',
   );
@@ -526,6 +632,7 @@ export function applySubscriptionWeeklyView(
     filterKey,
     dummy: settings.dummyThumbnails,
     collapsed: settings.collapsedSubscriptionDates,
+    resumeProgressSig,
     visibleDateCount,
     count: cachedVideos?.length ?? -1,
     loading,

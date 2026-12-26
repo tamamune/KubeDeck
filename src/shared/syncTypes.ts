@@ -215,6 +215,12 @@ export const SYNCABLE_SETTINGS_CATALOG: SyncCatalogItem[] = [
       'YouTube ヘッダー右上にある「＋ 作成」ボタンを非表示にするかどうかです。',
   },
   {
+    key: 'pauseVideoOnTabOpen',
+    label: '動画タブを開いたときの自動停止',
+    description:
+      '新しいタブやURL直開きで動画ページを開いた際、自動再生せず停止したままにするかどうかです。',
+  },
+  {
     key: 'player',
     label: 'プレイヤー拡張設定',
     description:

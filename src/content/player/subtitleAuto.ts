@@ -18,16 +18,41 @@ export interface SubtitleProfileOverride {
   lang?: string;
 }
 
+const SUB_BTN_CLASS = 'ytc-sub-lang-btn';
+const MAX_RETRIES = 12;
+const RETRY_INTERVAL_MS = 700;
+
+let toolbarBtn: HTMLButtonElement | null = null;
 let currentVideoId = '';
 let detectedLang: DetectedVideoLang = 'unknown';
 let captionsOn = false;
 let userOverrode = false;
 let autoAppliedForVideo = false;
-let lastMetaVideoId = '';
 let commentReEvaluated = false;
 let enabled = true;
 let profileOverride: SubtitleProfileOverride | null = null;
 let profileOverrideAppliedForVideo = '';
+let retryTimer: number | null = null;
+let retryCount = 0;
+let evaluating = false;
+let onStateChangeCb: (() => void) | null = null;
+
+function clearRetryTimer(): void {
+  if (retryTimer !== null) {
+    window.clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+}
+
+function scheduleRetry(videoId: string): void {
+  if (retryTimer !== null || retryCount >= MAX_RETRIES) return;
+  if (currentVideoId !== videoId || userOverrode) return;
+  retryCount++;
+  retryTimer = window.setTimeout(() => {
+    retryTimer = null;
+    void evaluateAndApply(videoId);
+  }, RETRY_INTERVAL_MS);
+}
 
 /**
  * プロファイルによる字幕モード上書きを設定する（null で標準の言語自動判定へ戻す）
@@ -101,7 +126,7 @@ export function getSubtitleAutoState(): {
 }
 
 /**
- * 字幕を手動でON/OFF切替する（クイック設定メニューから呼び出し）
+ * 字幕を手動でON/OFF切替する（再生バー・クイック設定メニューから呼び出し）
  */
 export async function toggleSubtitlesManual(): Promise<void> {
   userOverrode = true;
@@ -109,90 +134,212 @@ export async function toggleSubtitlesManual(): Promise<void> {
   if (state) {
     captionsOn = state.isOn;
   }
+  notifyStateChange();
 }
 
-function renderButton(): void {
-  // 個別ボタンはクイック設定メニューへ集約したためDOM操作不要
-}
+function ensureToolbarButton(): HTMLButtonElement | null {
+  const rightControls = document.querySelector<HTMLElement>('#movie_player .ytp-right-controls');
+  if (!rightControls) return null;
 
-async function applyProfileSubtitle(): Promise<void> {
-  if (!profileOverride || userOverrode || isAdCurrentlyPlaying() || !currentVideoId) return;
-  const targetVideoId = currentVideoId;
-  profileOverrideAppliedForVideo = targetVideoId;
-  if (profileOverride.mode === 'off') {
-    const state = await setSubtitlesOffInMain();
-    if (currentVideoId !== targetVideoId) return;
-    if (state) captionsOn = state.isOn;
-  } else if (profileOverride.mode === 'autoTranslate') {
-    const state = await setSubtitlesLanguageInMain(profileOverride.lang || 'ja', true);
-    if (currentVideoId !== targetVideoId) return;
-    if (state) captionsOn = state.isOn;
-  } else {
-    const state = await setSubtitlesLanguageInMain(profileOverride.lang || 'ja', false);
-    if (currentVideoId !== targetVideoId) return;
-    if (state) captionsOn = state.isOn;
+  if (toolbarBtn && toolbarBtn.isConnected && rightControls.contains(toolbarBtn)) {
+    return toolbarBtn;
   }
-  autoAppliedForVideo = true;
-  renderButton();
+
+  const existing = rightControls.querySelector<HTMLButtonElement>(`.${SUB_BTN_CLASS}`);
+  if (existing) {
+    toolbarBtn = existing;
+    return existing;
+  }
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = `ytp-button ${SUB_BTN_CLASS}`;
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    void toggleSubtitlesManual();
+  });
+
+  const settingsBtn = rightControls.querySelector('.ytc-player-settings-btn');
+  const tsBtn = rightControls.querySelector('.ytc-ts-btn');
+  if (settingsBtn) {
+    rightControls.insertBefore(btn, settingsBtn);
+  } else if (tsBtn) {
+    rightControls.insertBefore(btn, tsBtn.nextSibling);
+  } else {
+    rightControls.insertBefore(btn, rightControls.firstChild);
+  }
+  toolbarBtn = btn;
+  return btn;
 }
 
-async function applyAutoSubtitle(): Promise<void> {
-  if (userOverrode || isAdCurrentlyPlaying()) return;
-  if (profileOverride) {
-    await applyProfileSubtitle();
+function renderToolbarButton(): void {
+  if (!currentVideoId || (!enabled && !profileOverride)) {
+    if (toolbarBtn) {
+      toolbarBtn.style.display = 'none';
+    }
     return;
   }
-  if (!enabled) return;
+  const btn = ensureToolbarButton();
+  if (!btn) return;
+  const label = detectedLang === 'ja' ? '日' : detectedLang === 'foreign' ? '外' : '…';
+  const langName =
+    detectedLang === 'ja' ? '日本語' : detectedLang === 'foreign' ? '外国語' : '判定中';
+  btn.style.display = 'inline-flex';
+  btn.textContent = label;
+  btn.classList.toggle('is-sub-on', captionsOn);
+  const titleText = `言語判定: ${langName} / 字幕: ${captionsOn ? 'ON' : 'OFF'}（クリックで切替）`;
+  btn.title = titleText;
+  btn.setAttribute('aria-label', titleText);
+}
+
+function notifyStateChange(): void {
+  renderToolbarButton();
+  onStateChangeCb?.();
+}
+
+async function applyProfileSubtitle(): Promise<boolean> {
+  if (!profileOverride || userOverrode || isAdCurrentlyPlaying() || !currentVideoId) return false;
+  const targetVideoId = currentVideoId;
+  profileOverrideAppliedForVideo = targetVideoId;
+  let state;
+  if (profileOverride.mode === 'off') {
+    state = await setSubtitlesOffInMain();
+  } else if (profileOverride.mode === 'autoTranslate') {
+    state = await setSubtitlesLanguageInMain(profileOverride.lang || 'ja', true);
+  } else {
+    state = await setSubtitlesLanguageInMain(profileOverride.lang || 'ja', false);
+  }
+  if (currentVideoId !== targetVideoId) return false;
+  if (state) captionsOn = state.isOn;
+  const applied =
+    profileOverride.mode === 'off'
+      ? Boolean(state && !state.isOn)
+      : Boolean(!state || !state.hasCaptions || state.isOn);
+  if (applied) {
+    autoAppliedForVideo = true;
+  } else {
+    profileOverrideAppliedForVideo = '';
+  }
+  notifyStateChange();
+  return applied;
+}
+
+async function applyAutoSubtitle(): Promise<boolean> {
+  if (userOverrode || isAdCurrentlyPlaying()) return false;
+  if (profileOverride) {
+    return applyProfileSubtitle();
+  }
+  if (!enabled) return false;
   if (detectedLang === 'ja') {
     const state = await setSubtitlesOffInMain();
     if (state) captionsOn = state.isOn;
-    autoAppliedForVideo = true;
-    renderButton();
-  } else if (detectedLang === 'foreign') {
+    const applied = Boolean(state && !state.isOn);
+    if (applied) {
+      autoAppliedForVideo = true;
+    }
+    notifyStateChange();
+    return applied;
+  }
+  if (detectedLang === 'foreign') {
     const state = await setSubtitlesJapaneseInMain();
     if (state) captionsOn = state.isOn;
-    autoAppliedForVideo = true;
-    renderButton();
+    const applied = Boolean(!state || !state.hasCaptions || state.isOn);
+    if (applied) {
+      autoAppliedForVideo = true;
+    }
+    notifyStateChange();
+    return applied;
+  }
+  return false;
+}
+
+async function evaluateAndApply(videoId: string): Promise<void> {
+  if (evaluating || currentVideoId !== videoId || userOverrode) return;
+  if (!enabled && !profileOverride) return;
+
+  if (isAdCurrentlyPlaying()) {
+    scheduleRetry(videoId);
+    return;
+  }
+
+  evaluating = true;
+  try {
+    const [meta, capState] = await Promise.all([
+      fetchVideoMetaFromMain(),
+      getCaptionStateFromMain(),
+    ]);
+    if (currentVideoId !== videoId || userOverrode) return;
+    if (capState) captionsOn = capState.isOn;
+
+    // SPA遷移直後の古い動画メタデータ・広告再生中はリトライ
+    if (!meta || (meta.videoId && meta.videoId !== videoId) || meta.isAdPlaying) {
+      scheduleRetry(videoId);
+      return;
+    }
+
+    const prevLang = detectedLang;
+    detectedLang = detectLanguage(meta.audioLang, meta.title);
+    if (detectedLang !== prevLang) {
+      notifyStateChange();
+    }
+
+    if (detectedLang === 'unknown') {
+      scheduleRetry(videoId);
+      return;
+    }
+
+    const applied = await applyAutoSubtitle();
+    if (!applied && !autoAppliedForVideo && !userOverrode && currentVideoId === videoId) {
+      scheduleRetry(videoId);
+    }
+  } finally {
+    evaluating = false;
   }
 }
 
 /**
  * 言語判定と字幕自動操作を更新する
  */
-export function updateSubtitleAuto(videoId: string, playerSettings: PlayerSettings): void {
+export function updateSubtitleAuto(
+  videoId: string,
+  playerSettings: PlayerSettings,
+  onStateChange?: () => void,
+): void {
+  if (onStateChange) {
+    onStateChangeCb = onStateChange;
+  }
+  const prevEnabled = enabled;
   enabled = playerSettings.subtitleAuto.enabled;
   if (!videoId) {
     resetSubtitleAuto();
     return;
   }
 
-  if (videoId !== currentVideoId) {
+  const isNewVideo = videoId !== currentVideoId;
+  if (isNewVideo) {
+    clearRetryTimer();
     currentVideoId = videoId;
     detectedLang = 'unknown';
     userOverrode = false;
     autoAppliedForVideo = false;
-    lastMetaVideoId = '';
     commentReEvaluated = false;
     profileOverrideAppliedForVideo = '';
+    retryCount = 0;
+  } else if (!prevEnabled && enabled) {
+    // OFF -> ON 切替時は即座に再評価する
+    clearRetryTimer();
+    autoAppliedForVideo = false;
+    retryCount = 0;
   }
 
-  renderButton();
+  renderToolbarButton();
 
-  if (lastMetaVideoId !== videoId) {
-    lastMetaVideoId = videoId;
-    void Promise.all([fetchVideoMetaFromMain(), getCaptionStateFromMain()]).then(
-      ([meta, capState]) => {
-        if (currentVideoId !== videoId) return;
-        if (capState) captionsOn = capState.isOn;
-        if (meta) {
-          detectedLang = detectLanguage(meta.audioLang, meta.title);
-        }
-        renderButton();
-        if (!autoAppliedForVideo && detectedLang !== 'unknown') {
-          void applyAutoSubtitle();
-        }
-      },
-    );
+  if (
+    isNewVideo ||
+    (!prevEnabled && enabled) ||
+    (!autoAppliedForVideo && !evaluating && retryTimer === null && !userOverrode)
+  ) {
+    void evaluateAndApply(videoId);
     return;
   }
 
@@ -202,11 +349,13 @@ export function updateSubtitleAuto(videoId: string, playerSettings: PlayerSettin
     if (comments.count >= 3) {
       commentReEvaluated = true;
       void fetchVideoMetaFromMain().then((meta) => {
-        if (!meta || currentVideoId !== videoId || userOverrode) return;
+        if (!meta || meta.videoId !== videoId || currentVideoId !== videoId || userOverrode) {
+          return;
+        }
         const nextLang = detectLanguage(meta.audioLang, meta.title);
         if (nextLang !== detectedLang || !autoAppliedForVideo) {
           detectedLang = nextLang;
-          renderButton();
+          notifyStateChange();
           void applyAutoSubtitle();
         }
       });
@@ -215,13 +364,18 @@ export function updateSubtitleAuto(videoId: string, playerSettings: PlayerSettin
 }
 
 export function resetSubtitleAuto(): void {
+  clearRetryTimer();
   currentVideoId = '';
   detectedLang = 'unknown';
   captionsOn = false;
   userOverrode = false;
   autoAppliedForVideo = false;
-  lastMetaVideoId = '';
   commentReEvaluated = false;
   profileOverride = null;
   profileOverrideAppliedForVideo = '';
+  retryCount = 0;
+  evaluating = false;
+  if (toolbarBtn) {
+    toolbarBtn.style.display = 'none';
+  }
 }

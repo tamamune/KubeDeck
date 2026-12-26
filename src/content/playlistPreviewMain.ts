@@ -490,6 +490,44 @@ function bindPlaylistActionBridge(): void {
       });
   });
 
+  window.addEventListener('ytc-move-in-playlist', (e) => {
+    const customEvent = e as CustomEvent<{
+      playlistId?: string;
+      videoId?: string;
+      setVideoId?: string;
+      predecessorSetVideoId?: string;
+    }>;
+    const { playlistId, videoId, setVideoId, predecessorSetVideoId } = customEvent.detail ?? {};
+    if (!playlistId || !setVideoId) return;
+
+    const action: Record<string, string> = {
+      action: 'ACTION_MOVE_VIDEO_AFTER',
+      setVideoId,
+    };
+    if (predecessorSetVideoId) {
+      action.movedSetVideoIdPredecessor = predecessorSetVideoId;
+    }
+
+    void dispatchServiceRequest({
+      commandMetadata: {
+        webCommandMetadata: {
+          sendPost: true,
+          apiUrl: '/youtubei/v1/browse/edit_playlist',
+        },
+      },
+      playlistEditEndpoint: {
+        playlistId,
+        actions: [action],
+      },
+    })
+      .then(() => {
+        notifyPlaylistMutated({ playlistId, videoId });
+      })
+      .catch(() => {
+        notifyPlaylistMutated({ playlistId, videoId });
+      });
+  });
+
   window.addEventListener('yt-service-request-completed', () => {
     notifyPlaylistMutated();
   });

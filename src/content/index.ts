@@ -12,6 +12,7 @@ import {
   onPlayerNavigateFinish,
   onPlayerNavigateStart,
 } from './player';
+import { applyChannelFolderButton } from './player/watchFolderButton';
 import { applyPlaylistDeck, closePlaylistDeck } from './playlistDeck';
 import { closeRandomPlayModal } from './randomPlayModal';
 import {
@@ -41,7 +42,7 @@ import { applyThumbnailEnhancements } from './thumbnailEnhancements';
 import { collectVideoTagsOnWatchPage } from './videoTagCollector';
 
 const OWN_MUTATION_SELECTOR =
-  '.ytc-chip-tools, .ytc-sub-hub-tabs, .ytc-supplement-short, [data-ytc-moved-short="true"], .ytc-playlist-toolbar-host, #ytc-custom-page, #ytc-sub-folders-page, #ytc-sub-folder-feed-page, #ytc-sidebar-subs-section, #ytc-sidebar-sub-folders, .ytc-sst-accordion-toggle, #ytc-custom-notifications-section, #ytc-notif-toast-stack, .ytc-notif-custom-badge, .ytc-sidebar-playlists-entry, .ytc-mini-sidebar-playlists-entry, .ytc-sidebar-settings-entry, .ytc-mini-sidebar-settings-entry, .ytc-pl-menu-popup, .ytc-account-mypage-btn, .ytc-account-other-btn, #ytc-account-mypage-popup, #ytc-settings-modal-backdrop, #ytc-random-play-backdrop, #ytc-audit-unsub-modal, #ytc-ai-suggest-modal, #ytc-smart-folder-modal, #ytc-smart-folder-popover, #ytc-feed-filter-popover, #ytc-sub-weekly-view, .ytc-quick-pl-btn, .ytc-folder-badge, .ytc-player-settings-btn, .ytc-player-settings-popup, .ytc-ts-btn, .ytc-ts-popup, .ytc-float-comments, .ytc-dpip-placeholder, .ytc-endscreen-overlay, .ytc-sb-bar-overlay, .ytc-sb-toast, .ytc-sb-manual-btn, .ytc-mini-player, .ytc-reminder-overlay, .ytc-live-reminder-toast, .ytc-digest-toast, .ytc-resume-toast, .ytc-desc-translation-box, ytd-video-preview, ytd-video-preview-loader, #video-preview';
+  '.ytc-chip-tools, .ytc-sub-hub-tabs, .ytc-supplement-short, [data-ytc-moved-short="true"], .ytc-playlist-toolbar-host, #ytc-custom-page, #ytc-sub-folders-page, #ytc-sub-folder-feed-page, #ytc-sidebar-subs-section, #ytc-sidebar-sub-folders, .ytc-sst-accordion-toggle, #ytc-custom-notifications-section, #ytc-notif-toast-stack, .ytc-notif-custom-badge, .ytc-sidebar-playlists-entry, .ytc-mini-sidebar-playlists-entry, .ytc-sidebar-settings-entry, .ytc-mini-sidebar-settings-entry, .ytc-pl-menu-popup, .ytc-account-mypage-btn, .ytc-account-other-btn, #ytc-account-mypage-popup, #ytc-settings-modal-backdrop, #ytc-random-play-backdrop, #ytc-audit-unsub-modal, #ytc-ai-suggest-modal, #ytc-smart-folder-modal, #ytc-smart-folder-popover, #ytc-feed-filter-popover, #ytc-sub-weekly-view, .ytc-quick-pl-btn, .ytc-folder-badge, .ytc-player-settings-btn, .ytc-player-settings-popup, .ytc-sub-lang-btn, .ytc-watch-folder-btn, #ytc-watch-folder-popover, .ytc-ts-btn, .ytc-ts-popup, .ytc-float-comments, .ytc-dpip-placeholder, .ytc-endscreen-overlay, .ytc-sb-bar-overlay, .ytc-sb-toast, .ytc-sb-manual-btn, .ytc-mini-player, .ytc-reminder-overlay, .ytc-live-reminder-toast, .ytc-digest-toast, .ytc-resume-toast, .ytc-desc-translation-box, ytd-video-preview, ytd-video-preview-loader, #video-preview';
 
 const APPLY_MIN_INTERVAL_MS = 100;
 const RESIZE_DEBOUNCE_MS = 120;
@@ -144,6 +145,9 @@ function applyAll(): void {
   }
   collectVideoTagsOnWatchPage(activeSettings, updateSettings);
   applyPlayerFeatures(activeSettings, updateSettings);
+  if (!subFoldersOpen && !subFolderFeedOpen) {
+    applyChannelFolderButton(activeSettings, updateSettings);
+  }
   applyDigestQueuePlaybackMonitor();
   initLiveReminderListener();
   lastApplyAt = performance.now();

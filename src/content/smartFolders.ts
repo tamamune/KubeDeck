@@ -28,6 +28,7 @@ export const DEFAULT_BUILT_IN_SMART_FOLDERS: SmartFolderDefinition[] = [
       statsRangeMonths: 3,
       excludeShorts: true,
       excludeLive: false,
+      groupByDate: true,
     },
   },
   {
@@ -41,6 +42,7 @@ export const DEFAULT_BUILT_IN_SMART_FOLDERS: SmartFolderDefinition[] = [
       publishedWithinHours: 168,
       excludeShorts: false,
       excludeLive: false,
+      groupByDate: true,
     },
   },
   {
@@ -54,6 +56,7 @@ export const DEFAULT_BUILT_IN_SMART_FOLDERS: SmartFolderDefinition[] = [
       publishedWithinHours: 24,
       excludeShorts: true,
       excludeLive: false,
+      groupByDate: true,
     },
   },
   {
@@ -68,6 +71,7 @@ export const DEFAULT_BUILT_IN_SMART_FOLDERS: SmartFolderDefinition[] = [
       unwatchedOnly: true,
       excludeShorts: true,
       excludeLive: true,
+      groupByDate: true,
     },
   },
   {
@@ -81,6 +85,7 @@ export const DEFAULT_BUILT_IN_SMART_FOLDERS: SmartFolderDefinition[] = [
       keywords: [],
       excludeShorts: true,
       excludeLive: false,
+      groupByDate: true,
     },
   },
 ];
@@ -690,6 +695,9 @@ function renderEditorModal(): void {
     addCheck('未視聴のみ', Boolean(current.params.unwatchedOnly), (v) => updateParams({ unwatchedOnly: v }));
     addCheck('Shorts除外', Boolean(current.params.excludeShorts), (v) => updateParams({ excludeShorts: v }));
     addCheck('ライブ除外', Boolean(current.params.excludeLive), (v) => updateParams({ excludeLive: v }));
+    addCheck('日付毎に分ける', current.params.groupByDate !== false, (v) =>
+      updateParams({ groupByDate: v }),
+    );
     right.appendChild(checks);
 
     if (!current.builtIn) {
@@ -735,7 +743,7 @@ export function openSmartFolderEditorModal(
       icon: '⚡',
       enabled: true,
       ruleType: 'custom',
-      params: { excludeShorts: true, excludeLive: false },
+      params: { excludeShorts: true, excludeLive: false, groupByDate: true },
     };
     draftFolders = [...draftFolders, newItem];
     selectedId = newItem.id;

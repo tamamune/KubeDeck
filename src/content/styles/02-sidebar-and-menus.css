@@ -732,13 +732,13 @@ html[dark] .ytc-sst-empty {
 /* ===== 新着通知 右下ポップアップ（トースト） ===== */
 #ytc-notif-toast-stack {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
+  right: 24px;
+  bottom: 24px;
   z-index: 9500;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  width: min(360px, calc(100vw - 32px));
+  gap: 12px;
+  width: min(440px, calc(100vw - 32px));
   pointer-events: none;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', 'Yu Gothic UI',
     sans-serif;
@@ -747,9 +747,9 @@ html[dark] .ytc-sst-empty {
 .ytc-notif-toast {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 12px;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
   background: var(--ytc-bg-elevated, #ffffff);
   color: var(--ytc-text-primary, #0f0f0f);
   border: 1px solid var(--ytc-border, rgba(0, 0, 0, 0.14));
@@ -779,9 +779,9 @@ html[dark] .ytc-notif-toast {
 
 .ytc-notif-toast-thumb {
   position: relative;
-  width: 96px;
-  height: 54px;
-  border-radius: 8px;
+  width: 128px;
+  height: 72px;
+  border-radius: 10px;
   overflow: hidden;
   flex-shrink: 0;
   background: rgba(128, 128, 128, 0.22);
@@ -796,13 +796,13 @@ html[dark] .ytc-notif-toast {
 
 .ytc-notif-toast-live {
   position: absolute;
-  right: 4px;
-  bottom: 4px;
-  padding: 1px 5px;
+  right: 6px;
+  bottom: 6px;
+  padding: 2px 6px;
   border-radius: 4px;
   background: #dc2626;
   color: #ffffff;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
   line-height: 1.3;
 }
@@ -812,7 +812,7 @@ html[dark] .ytc-notif-toast {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
 }
 
 .ytc-notif-toast-head {
@@ -825,13 +825,13 @@ html[dark] .ytc-notif-toast {
 .ytc-notif-toast-badge {
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
+  padding: 2px 9px;
   border-radius: 999px;
   background: var(--ytc-accent-bg, rgba(6, 95, 212, 0.12));
   color: var(--ytc-accent, #065fd4);
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 700;
-  max-width: 170px;
+  max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -842,10 +842,10 @@ html[dark] .ytc-notif-toast {
   border: none;
   background: transparent;
   color: var(--ytc-text-secondary, #606060);
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
-  font-size: 15px;
+  font-size: 18px;
   line-height: 1;
   display: grid;
   place-items: center;
@@ -859,9 +859,9 @@ html[dark] .ytc-notif-toast {
 }
 
 .ytc-notif-toast-title {
-  font-size: 12.5px;
+  font-size: 14.5px;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.4;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -869,7 +869,7 @@ html[dark] .ytc-notif-toast {
 }
 
 .ytc-notif-toast-meta {
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--ytc-text-secondary, #606060);
   white-space: nowrap;
   overflow: hidden;

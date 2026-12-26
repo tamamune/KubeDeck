@@ -504,6 +504,12 @@ export function mergePlayerAutoProfiles(raw: unknown): PlayerAutoProfile[] {
 
     const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : targetKey;
     const profile: PlayerAutoProfile = { id, targetType, targetId };
+    if (typeof obj.targetName === 'string' && obj.targetName.trim()) {
+      profile.targetName = obj.targetName.trim();
+    }
+    if (typeof obj.targetUrl === 'string' && obj.targetUrl.trim()) {
+      profile.targetUrl = obj.targetUrl.trim();
+    }
     if (typeof obj.playbackRate === 'number' && Number.isFinite(obj.playbackRate)) {
       profile.playbackRate = Math.round(clampNumber(obj.playbackRate, 0.25, 4, 1) * 100) / 100;
     }
@@ -797,6 +803,7 @@ export function mergeSmartFolders(raw: unknown): SmartFolderDefinition[] {
     if (typeof p.unwatchedOnly === 'boolean') params.unwatchedOnly = p.unwatchedOnly;
     if (typeof p.excludeShorts === 'boolean') params.excludeShorts = p.excludeShorts;
     if (typeof p.excludeLive === 'boolean') params.excludeLive = p.excludeLive;
+    if (typeof p.groupByDate === 'boolean') params.groupByDate = p.groupByDate;
     if (Array.isArray(p.keywords)) params.keywords = normalizeStringList(p.keywords);
     if (Array.isArray(p.sourceFolderIds)) params.sourceFolderIds = normalizeStringList(p.sourceFolderIds);
 
@@ -976,6 +983,17 @@ export function mergePlayerSettings(raw: unknown): PlayerSettings {
     },
     audioEnhancer: mergeAudioEnhancerSettings(obj.audioEnhancer),
     autoProfiles: mergePlayerAutoProfiles(obj.autoProfiles),
+    channelPlaybackRates: (() => {
+      const out: Record<string, number> = {};
+      if (obj.channelPlaybackRates && typeof obj.channelPlaybackRates === 'object') {
+        for (const [k, v] of Object.entries(obj.channelPlaybackRates as Record<string, unknown>)) {
+          const normKey = k.trim().toLowerCase();
+          if (!normKey || typeof v !== 'number' || !Number.isFinite(v)) continue;
+          out[normKey] = Math.round(clampNumber(v, 0.25, 4, 1) * 100) / 100;
+        }
+      }
+      return out;
+    })(),
     resumeWatch: mergeResumeWatchSettings(obj.resumeWatch),
     nextPartDetector: mergeNextPartDetectorSettings(obj.nextPartDetector),
     documentPip: mergeDocumentPipSettings(obj.documentPip),
@@ -1168,6 +1186,10 @@ export function mergeSettings(raw: unknown): ExtensionSettings {
     typeof obj.hideCreateButton === 'boolean'
       ? obj.hideCreateButton
       : DEFAULT_SETTINGS.hideCreateButton;
+  const pauseVideoOnTabOpen =
+    typeof obj.pauseVideoOnTabOpen === 'boolean'
+      ? obj.pauseVideoOnTabOpen
+      : DEFAULT_SETTINGS.pauseVideoOnTabOpen;
   const player = mergePlayerSettings(obj.player);
   const randomPlayFilters = mergeRandomPlayFilters(obj.randomPlayFilters);
   const digestQueuePresets = mergeDigestQueuePresets(obj.digestQueuePresets);
@@ -1190,6 +1212,7 @@ export function mergeSettings(raw: unknown): ExtensionSettings {
     tagCollection,
     customNotifications,
     hideCreateButton,
+    pauseVideoOnTabOpen,
     player,
     randomPlayFilters,
     digestQueuePresets,

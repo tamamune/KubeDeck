@@ -170,7 +170,8 @@ function renderModalContent(): void {
       activeEl.id === 'ytc-modal-client-secret-input' ||
       activeEl.id === 'ytc-modal-tag-search-input' ||
       activeEl.id === 'ytc-modal-notif-kw-input' ||
-      activeEl.id.startsWith('ytc-modal-ai-'))
+      activeEl.id.startsWith('ytc-modal-ai-') ||
+      activeEl.id.startsWith('ytc-modal-profile-'))
   ) {
     return;
   }

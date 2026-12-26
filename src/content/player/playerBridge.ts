@@ -112,18 +112,18 @@ export function setSubtitlesOffInMain(): Promise<PlayerCaptionState | null> {
 }
 
 export function setSubtitlesJapaneseInMain(): Promise<PlayerCaptionState | null> {
-  return callMainBridge<PlayerCaptionState>('setSubtitlesJapanese');
+  return callMainBridge<PlayerCaptionState>('setSubtitlesJapanese', 3500);
 }
 
 export function toggleSubtitlesInMain(): Promise<PlayerCaptionState | null> {
-  return callMainBridge<PlayerCaptionState>('toggleSubtitles');
+  return callMainBridge<PlayerCaptionState>('toggleSubtitles', 3500);
 }
 
 export function setSubtitlesLanguageInMain(
   languageCode: string,
   autoTranslate: boolean,
 ): Promise<PlayerCaptionState | null> {
-  return callMainBridge<PlayerCaptionState>('setSubtitlesLanguage', 1500, {
+  return callMainBridge<PlayerCaptionState>('setSubtitlesLanguage', 3500, {
     languageCode,
     autoTranslate,
   });

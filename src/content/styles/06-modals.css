@@ -2,7 +2,7 @@
 #ytc-settings-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 2800;
+  z-index: 2147483005;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -29,7 +29,8 @@
   color-scheme: light;
 }
 
-html[dark] .ytc-modal-dialog {
+html[dark] .ytc-modal-dialog,
+html[data-ytc-yt-theme='dark'] .ytc-modal-dialog {
   background: #141720;
   color: #e6ebf5;
   border-color: #2c3344;

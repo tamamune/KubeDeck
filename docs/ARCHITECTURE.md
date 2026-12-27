@@ -53,6 +53,7 @@
 - `src/content/descriptionTranslator.ts`：説明欄テキストの日本語翻訳判定および Background 経由での翻訳取得・キャッシュ／重複リクエスト抑止モジュール
 - `src/content/musicDock.tsx`：ミュージックプレイヤーのマウント制御（モバイルは全画面、デスクトップは下部ミニプレイヤー＋左サイドバー「ミュージック」ボタン）
 - `src/content/mobilePivotBar.ts`：`m.youtube.com` 専用カスタム下部ナビゲーションバー（ホーム／ショート／再生リスト／ミュージック／マイページ）
+- `src/content/mobileYouPageSettings.ts`：`m.youtube.com` マイページ（`/feed/you`）のユーザー名横に KubeDeck 設定ボタンを追加するモジュール
 - `src/content/googleTrendsView.ts`：デスクトップ版左サイドバー「急上昇」ボタン＆時間／ジャンル切替・サムネ付きニュース表示モーダル
 - `src/content/musicTrendingAuto.ts`：再生リスト「音楽」向け YouTube 急上昇音楽の1日1回自動追加・30日後自動削除・ピン留め・残り日数表示ロジック
 - `src/content/music/MusicDockApp.tsx`：モバイル全画面向けの統合ミュージックプレイヤーアプリ（再生・再生リスト・キュー・ライブラリ）

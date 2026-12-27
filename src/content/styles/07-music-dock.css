@@ -1421,3 +1421,40 @@ html[data-ytc-yt-theme='light'] #ytc-mobile-pivot-bar .ytc-mpb-btn.is-active {
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
 }
+
+/* m.youtube.com マイページのユーザー名横に配置する KubeDeck 設定ボタン */
+.ytc-mobile-you-name-host {
+  display: inline-flex !important;
+  align-items: center !important;
+  flex-wrap: wrap !important;
+  gap: 8px !important;
+}
+
+#ytc-mobile-you-settings-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.12);
+  color: #f1f5f9;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+#ytc-mobile-you-settings-btn .ytc-mobile-you-settings-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+html[data-ytc-yt-theme='light'] #ytc-mobile-you-settings-btn {
+  border-color: rgba(15, 23, 42, 0.18);
+  background: rgba(15, 23, 42, 0.07);
+  color: #0f172a;
+}

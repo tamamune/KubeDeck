@@ -3,7 +3,7 @@
   "name": "YouTube Customizer",
   "version": "1.0.0",
   "description": "YouTubeの表示倍率80%デフォルト化と動画・ショートの列数調整を行うChrome拡張機能",
-  "permissions": ["storage", "tabs", "identity", "alarms"],
+  "permissions": ["storage", "tabs", "identity", "alarms", "cookies"],
   "host_permissions": [
     "*://*.youtube.com/*",
     "https://www.googleapis.com/*",
@@ -12,7 +12,10 @@
     "https://sponsor.ajay.app/*",
     "http://localhost/*",
     "http://127.0.0.1/*",
-    "https://generativelanguage.googleapis.com/*"
+    "https://generativelanguage.googleapis.com/*",
+    "https://trends.google.com/*",
+    "https://youtube-trending.info/*",
+    "https://returnyoutubedislikeapi.com/*"
   ],
   "optional_host_permissions": [
     "https://*/*",

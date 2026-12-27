@@ -1,3 +1,4 @@
+import { TaLedger, TaSettings } from './taTypes';
 import { ExtensionSettings, ResumeWatchEntry, WatchStatsStore } from './types';
 
 /** Google Drive 同期データのスキーマバージョン */
@@ -61,6 +62,10 @@ export interface DriveSyncEnvelope {
   resumeWatchList?: ResumeWatchEntry[];
   /** 視聴完了トゥームストーン（videoId -> completedAt） */
   resumeCompletedVideoIds?: Record<string, number>;
+  /** 音楽自動登録の設定（tf-ta-set） */
+  taSet?: TaSettings;
+  /** 音楽自動登録の台帳・履歴（tf-ta-led） */
+  taLed?: TaLedger;
 }
 
 /**

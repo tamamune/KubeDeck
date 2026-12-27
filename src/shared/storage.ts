@@ -1,3 +1,4 @@
+import { mergeMusicPlayerSettings } from './musicPlayerTypes';
 import {
   DEFAULT_DRIVE_SYNC_STATE,
   DriveSyncState,
@@ -704,6 +705,9 @@ const VALID_SMART_FOLDER_RULES: ReadonlySet<SmartFolderRuleType> = new Set([
   'recentUploads',
   'unwatchedLongVideos',
   'tagOrKeyword',
+  'trendingMusicPlaylist',
+  'trendingScrape',
+  'trendingApi',
   'custom',
 ]);
 
@@ -804,6 +808,9 @@ export function mergeSmartFolders(raw: unknown): SmartFolderDefinition[] {
     if (typeof p.excludeShorts === 'boolean') params.excludeShorts = p.excludeShorts;
     if (typeof p.excludeLive === 'boolean') params.excludeLive = p.excludeLive;
     if (typeof p.groupByDate === 'boolean') params.groupByDate = p.groupByDate;
+    if (typeof p.trendingCategory === 'string' && p.trendingCategory.trim()) {
+      params.trendingCategory = p.trendingCategory.trim();
+    }
     if (Array.isArray(p.keywords)) params.keywords = normalizeStringList(p.keywords);
     if (Array.isArray(p.sourceFolderIds)) params.sourceFolderIds = normalizeStringList(p.sourceFolderIds);
 
@@ -1195,6 +1202,7 @@ export function mergeSettings(raw: unknown): ExtensionSettings {
   const digestQueuePresets = mergeDigestQueuePresets(obj.digestQueuePresets);
   const aiFolderSuggest = mergeAiFolderSuggestSettings(obj.aiFolderSuggest);
   const smartFolders = mergeSmartFolders(obj.smartFolders);
+  const musicPlayer = mergeMusicPlayerSettings(obj.musicPlayer);
 
   return {
     gridColumns,
@@ -1218,6 +1226,7 @@ export function mergeSettings(raw: unknown): ExtensionSettings {
     digestQueuePresets,
     aiFolderSuggest,
     smartFolders,
+    musicPlayer,
   };
 }
 

@@ -143,6 +143,8 @@ export function applySidebarCustomizations(): void {
       if (
         child.classList.contains('ytc-mini-sidebar-playlists-entry') ||
         child.classList.contains('ytc-mini-sidebar-subs-entry') ||
+        child.classList.contains('ytc-mini-sidebar-music-entry') ||
+        child.classList.contains('ytc-mini-sidebar-trends-entry') ||
         child.classList.contains('ytc-mini-sidebar-settings-entry')
       ) {
         continue;

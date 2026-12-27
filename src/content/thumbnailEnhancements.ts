@@ -261,7 +261,15 @@ function extractCardChannelInfo(card: HTMLElement): {
   }
 
   if (card.classList.contains('ytc-sw-card') || card.classList.contains('ytc-sff-card')) {
-    const chEl = card.querySelector<HTMLElement>('.ytc-sw-channel, .ytc-sff-channel');
+    const datasetName = card.dataset.ytcChannelName ?? '';
+    const datasetUrl = card.dataset.ytcChannelUrl ?? '';
+    const datasetId = card.dataset.ytcChannelId ?? '';
+    if (datasetName || datasetUrl || datasetId) {
+      return { channel: datasetName, channelUrl: datasetUrl, channelId: datasetId };
+    }
+    const chEl = card.querySelector<HTMLElement>(
+      '.ytc-sw-channel, .ytc-sw-channel-name, .ytc-sff-channel',
+    );
     const channel = (chEl?.textContent ?? '').trim();
     let channelUrl = '';
     if (chEl instanceof HTMLAnchorElement) {
@@ -882,7 +890,10 @@ export function applyThumbnailEnhancements(
 
     // 2. サムネイル外側の右〜下 L 字ステータスライン
     if (settings.showSubscriptionStatusLine) {
-      if (card.classList.contains('ytc-sw-card') || card.classList.contains('ytc-sff-card')) {
+      if (
+        (card.classList.contains('ytc-sw-card') || card.classList.contains('ytc-sff-card')) &&
+        card.dataset.ytcCheckSub !== 'true'
+      ) {
         if (thumbHost.dataset.ytcSubLine !== 'subscribed') {
           thumbHost.dataset.ytcSubLine = 'subscribed';
         }

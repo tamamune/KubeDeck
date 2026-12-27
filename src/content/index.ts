@@ -3,6 +3,7 @@ import { DEFAULT_SETTINGS, ExtensionSettings } from '../shared/types';
 import { applyAccountMyPageMenu, closeAccountMyPageMenu } from './accountMyPageMenu';
 import { closeAiFolderSuggestModal } from './aiFolderSuggestModal';
 import { applyCustomNotifications } from './customNotifications';
+import { syncCustomViewWithHistory } from './customViewHistory';
 import { applyDigestQueuePlaybackMonitor } from './digestQueue';
 import { applyDummyThumbnails } from './dummyThumbnails';
 import { applyLayoutSettings, resetLayoutNavigationState } from './layout';
@@ -13,6 +14,11 @@ import {
   onPlayerNavigateStart,
 } from './player';
 import { applyChannelFolderButton } from './player/watchFolderButton';
+import { applyGoogleTrendsMenu } from './googleTrendsView';
+import { applyMobilePivotBar } from './mobilePivotBar';
+import { applyMusicDock } from './musicDock';
+import { applyRandomTagSearch } from './randomTagSearch';
+import { initRydBadges } from './rydBadge';
 import { applyPlaylistDeck, closePlaylistDeck } from './playlistDeck';
 import { closeRandomPlayModal } from './randomPlayModal';
 import {
@@ -42,7 +48,7 @@ import { applyThumbnailEnhancements } from './thumbnailEnhancements';
 import { collectVideoTagsOnWatchPage } from './videoTagCollector';
 
 const OWN_MUTATION_SELECTOR =
-  '.ytc-chip-tools, .ytc-sub-hub-tabs, .ytc-supplement-short, [data-ytc-moved-short="true"], .ytc-playlist-toolbar-host, #ytc-custom-page, #ytc-sub-folders-page, #ytc-sub-folder-feed-page, #ytc-sidebar-subs-section, #ytc-sidebar-sub-folders, .ytc-sst-accordion-toggle, #ytc-custom-notifications-section, #ytc-notif-toast-stack, .ytc-notif-custom-badge, .ytc-sidebar-playlists-entry, .ytc-mini-sidebar-playlists-entry, .ytc-sidebar-settings-entry, .ytc-mini-sidebar-settings-entry, .ytc-pl-menu-popup, .ytc-account-mypage-btn, .ytc-account-other-btn, #ytc-account-mypage-popup, #ytc-settings-modal-backdrop, #ytc-random-play-backdrop, #ytc-audit-unsub-modal, #ytc-ai-suggest-modal, #ytc-smart-folder-modal, #ytc-smart-folder-popover, #ytc-feed-filter-popover, #ytc-sub-weekly-view, .ytc-quick-pl-btn, .ytc-folder-badge, .ytc-player-settings-btn, .ytc-player-settings-popup, .ytc-sub-lang-btn, .ytc-watch-folder-btn, #ytc-watch-folder-popover, .ytc-ts-btn, .ytc-ts-popup, .ytc-float-comments, .ytc-dpip-placeholder, .ytc-endscreen-overlay, .ytc-sb-bar-overlay, .ytc-sb-toast, .ytc-sb-manual-btn, .ytc-mini-player, .ytc-reminder-overlay, .ytc-live-reminder-toast, .ytc-digest-toast, .ytc-resume-toast, .ytc-desc-translation-box, ytd-video-preview, ytd-video-preview-loader, #video-preview';
+  '#ytc-random-tag-search-bar, .ytc-chip-tools, .ytc-sub-hub-tabs, .ytc-supplement-short, [data-ytc-moved-short="true"], .ytc-playlist-toolbar-host, #ytc-custom-page, #ytc-sub-folders-page, #ytc-sub-folder-feed-page, #ytc-sidebar-subs-section, #ytc-sidebar-sub-folders, .ytc-sst-accordion-toggle, #ytc-custom-notifications-section, #ytc-notif-toast-stack, .ytc-notif-custom-badge, .ytc-sidebar-playlists-entry, .ytc-mini-sidebar-playlists-entry, .ytc-sidebar-music-entry, .ytc-mini-sidebar-music-entry, .ytc-sidebar-trends-entry, .ytc-mini-sidebar-trends-entry, .ytc-sidebar-settings-entry, .ytc-mini-sidebar-settings-entry, .ytc-pl-menu-popup, .ytc-account-mypage-btn, .ytc-account-other-btn, #ytc-account-mypage-popup, #ytc-settings-modal-backdrop, #ytc-random-play-backdrop, #ytc-audit-unsub-modal, #ytc-ai-suggest-modal, #ytc-smart-folder-modal, #ytc-smart-folder-popover, #ytc-feed-filter-popover, #ytc-sub-weekly-view, .ytc-quick-pl-btn, .ytc-folder-badge, .ytc-ryd-badge, .dl, .ytc-player-settings-btn, .ytc-player-settings-popup, .ytc-sub-lang-btn, .ytc-watch-folder-btn, #ytc-watch-folder-popover, .ytc-ts-btn, .ytc-ts-popup, .ytc-float-comments, .ytc-dpip-placeholder, .ytc-endscreen-overlay, .ytc-sb-bar-overlay, .ytc-sb-toast, .ytc-sb-manual-btn, .ytc-mini-player, .ytc-reminder-overlay, .ytc-live-reminder-toast, .ytc-digest-toast, .ytc-resume-toast, .ytc-desc-translation-box, #ytc-music-dock, #ytc-desktop-embed-host, #ytc-music-preview-host, #ytc-mobile-pivot-bar, #ytc-pl-clear-modal, #ytc-trends-modal, #ytc-trending-music-modal, ytd-video-preview, ytd-video-preview-loader, #video-preview';
 
 const APPLY_MIN_INTERVAL_MS = 100;
 const RESIZE_DEBOUNCE_MS = 120;
@@ -150,6 +156,10 @@ function applyAll(): void {
   }
   applyDigestQueuePlaybackMonitor();
   initLiveReminderListener();
+  applyMusicDock(activeSettings, updateSettings);
+  applyGoogleTrendsMenu();
+  applyMobilePivotBar(activeSettings, updateSettings);
+  applyRandomTagSearch(activeSettings);
   lastApplyAt = performance.now();
 }
 
@@ -222,6 +232,7 @@ function isOwnMutation(mutation: MutationRecord): boolean {
 async function bootstrap(): Promise<void> {
   activeSettings = await loadSettings();
   applyAll();
+  initRydBadges();
 
   subscribeSettings((next) => {
     if (pendingSelfSaves > 0) {
@@ -241,6 +252,10 @@ async function bootstrap(): Promise<void> {
     ) {
       scheduleApply();
     }
+  });
+
+  window.addEventListener('popstate', () => {
+    syncCustomViewWithHistory();
   });
 
   window.addEventListener('yt-navigate-start', () => {
@@ -265,6 +280,7 @@ async function bootstrap(): Promise<void> {
     closeRandomPlayModal();
     resetLayoutNavigationState();
     onPlayerNavigateFinish();
+    syncCustomViewWithHistory();
     scheduleApply();
   });
 

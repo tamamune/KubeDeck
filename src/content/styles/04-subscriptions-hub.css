@@ -1,4 +1,12 @@
 /* ===== 登録チャンネル（過去7日間）タイムラインビュー ===== */
+html[data-ytc-sub-weekly-active='true'] ytd-browse[page-subtype='home'] ytd-rich-grid-renderer > #contents,
+html[data-ytc-sub-weekly-active='true'] ytd-browse[page-subtype='home'] ytd-rich-grid-renderer > #contents.ytd-rich-grid-renderer,
+html[data-ytc-sub-weekly-active='true'][data-ytc-custom-grid='true'] ytd-browse[page-subtype='home'] ytd-rich-grid-renderer > #contents.ytd-rich-grid-renderer,
+html[data-ytc-sub-weekly-active='true'][data-ytc-reordered='true'] ytd-browse[page-subtype='home'] ytd-rich-grid-renderer > #contents.ytd-rich-grid-renderer,
+html[data-ytc-sub-weekly-active='true'] ytd-browse[page-subtype='home'] ytd-rich-grid-renderer > ytd-continuation-item-renderer {
+  display: none !important;
+}
+
 #ytc-sub-weekly-view {
   width: 100%;
   padding: 12px 24px 48px;
@@ -2555,6 +2563,136 @@ html[dark] .ytc-audit-search {
   gap: 6px;
   margin-top: 6px;
   flex-wrap: wrap;
+}
+
+/* =========================================================
+ * 急上昇ランキング（youtube-trending.info / YouTube Data API）
+ * ========================================================= */
+.ytc-tr-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ytc-tr-date-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ytc-tr-date-input {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  background: #1f2430;
+  color: #f1f5f9;
+  font-size: 12.5px;
+  color-scheme: dark;
+}
+
+html:not([dark]) .ytc-tr-date-input {
+  background: #ffffff;
+  color: #0f172a;
+  color-scheme: light;
+}
+
+.ytc-tr-quota-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.16);
+  border: 1px solid rgba(129, 140, 248, 0.45);
+  color: #c7d2fe;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+html:not([dark]) .ytc-tr-quota-badge {
+  background: rgba(79, 70, 229, 0.08);
+  border-color: rgba(79, 70, 229, 0.35);
+  color: #3730a3;
+}
+
+.ytc-tr-cat-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.ytc-tr-cat-btn {
+  appearance: none;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(128, 128, 128, 0.32);
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.ytc-tr-cat-btn:hover:not(:disabled) {
+  background: rgba(128, 128, 128, 0.16);
+}
+
+.ytc-tr-cat-btn.is-active {
+  background: #4f46e5;
+  border-color: #4f46e5;
+  color: #ffffff;
+}
+
+.ytc-tr-cat-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ytc-tr-rank-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 6;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.86);
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.3;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.38);
+  pointer-events: none;
+}
+
+.ytc-tr-rank-badge.is-rank-1 {
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  color: #ffffff;
+}
+
+.ytc-tr-rank-badge.is-rank-2 {
+  background: linear-gradient(135deg, #94a3b8, #64748b);
+  color: #ffffff;
+}
+
+.ytc-tr-rank-badge.is-rank-3 {
+  background: linear-gradient(135deg, #d97706, #92400e);
+  color: #ffffff;
+}
+
+.ytc-tr-cat-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(128, 128, 128, 0.2);
+  font-size: 11px;
+  font-weight: 600;
+  margin-right: 4px;
 }
 
 

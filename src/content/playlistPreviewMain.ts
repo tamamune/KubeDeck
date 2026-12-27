@@ -1,3 +1,4 @@
+import { initMusicPreviewMain } from './music/musicPreviewMain';
 import { initPlayerMainBridge } from './player/playerMainBridge';
 
 const PREVIEW_DELAY_MS = 350;
@@ -528,6 +529,134 @@ function bindPlaylistActionBridge(): void {
       });
   });
 
+  window.addEventListener('ytc-clear-playlist-batch', (e) => {
+    const customEvent = e as CustomEvent<{
+      requestId?: string;
+      playlistId?: string;
+      items?: Array<{ videoId?: string; setVideoId?: string }>;
+    }>;
+    const { requestId, playlistId, items } = customEvent.detail ?? {};
+    if (!requestId || !playlistId || !Array.isArray(items) || items.length === 0) {
+      if (requestId) {
+        window.dispatchEvent(
+          new CustomEvent('ytc-clear-playlist-batch-result', {
+            detail: { requestId, ok: false },
+          }),
+        );
+      }
+      return;
+    }
+
+    const actions = items
+      .map((item) => {
+        if (item.setVideoId) {
+          return { action: 'ACTION_REMOVE_VIDEO', setVideoId: item.setVideoId };
+        }
+        if (item.videoId) {
+          return { action: 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID', removedVideoId: item.videoId };
+        }
+        return null;
+      })
+      .filter((a): a is NonNullable<typeof a> => a !== null);
+
+    if (actions.length === 0) {
+      window.dispatchEvent(
+        new CustomEvent('ytc-clear-playlist-batch-result', {
+          detail: { requestId, ok: false },
+        }),
+      );
+      return;
+    }
+
+    void dispatchServiceRequest({
+      commandMetadata: {
+        webCommandMetadata: {
+          sendPost: true,
+          apiUrl: '/youtubei/v1/browse/edit_playlist',
+        },
+      },
+      playlistEditEndpoint: {
+        playlistId,
+        actions,
+      },
+    })
+      .then(() => {
+        notifyPlaylistMutated({ playlistId });
+        window.dispatchEvent(
+          new CustomEvent('ytc-clear-playlist-batch-result', {
+            detail: { requestId, ok: true },
+          }),
+        );
+      })
+      .catch(() => {
+        window.dispatchEvent(
+          new CustomEvent('ytc-clear-playlist-batch-result', {
+            detail: { requestId, ok: false },
+          }),
+        );
+      });
+  });
+
+  window.addEventListener('ytc-add-playlist-batch', (e) => {
+    const customEvent = e as CustomEvent<{
+      requestId?: string;
+      playlistId?: string;
+      videoIds?: string[];
+    }>;
+    const { requestId, playlistId, videoIds } = customEvent.detail ?? {};
+    if (!requestId || !playlistId || !Array.isArray(videoIds) || videoIds.length === 0) {
+      if (requestId) {
+        window.dispatchEvent(
+          new CustomEvent('ytc-add-playlist-batch-result', {
+            detail: { requestId, ok: false },
+          }),
+        );
+      }
+      return;
+    }
+
+    const actions = videoIds
+      .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      .map((addedVideoId) => ({ action: 'ACTION_ADD_VIDEO', addedVideoId }));
+
+    if (actions.length === 0) {
+      window.dispatchEvent(
+        new CustomEvent('ytc-add-playlist-batch-result', {
+          detail: { requestId, ok: false },
+        }),
+      );
+      return;
+    }
+
+    void dispatchServiceRequest({
+      commandMetadata: {
+        webCommandMetadata: {
+          sendPost: true,
+          apiUrl: '/youtubei/v1/browse/edit_playlist',
+        },
+      },
+      playlistEditEndpoint: {
+        playlistId,
+        actions,
+      },
+    })
+      .then(() => {
+        notifyPlaylistMutated({ playlistId });
+        window.dispatchEvent(
+          new CustomEvent('ytc-add-playlist-batch-result', {
+            detail: { requestId, ok: true },
+          }),
+        );
+      })
+      .catch(() => {
+        window.dispatchEvent(
+          new CustomEvent('ytc-add-playlist-batch-result', {
+            detail: { requestId, ok: false },
+          }),
+        );
+      });
+  });
+
   window.addEventListener('yt-service-request-completed', () => {
     notifyPlaylistMutated();
   });
@@ -607,6 +736,7 @@ function bootstrap(): void {
   });
 
   initPlayerMainBridge();
+  initMusicPreviewMain();
 
   if (document.body) {
     observer.observe(document.body, { childList: true, subtree: true });

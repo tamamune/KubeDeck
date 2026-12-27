@@ -9,6 +9,11 @@
 - `src/background/googleDriveClient.ts`：Google Drive API（`appDataFolder`）ファイル検索・ダウンロード・アップロードクライアント
 - `src/background/translateService.ts`：Google 翻訳エンドポイントを用いたテキストの日本語翻訳サービス（長文チャンク分割・メモリキャッシュ管理）
 - `src/background/aiSuggestService.ts`：Ollama / OpenAI互換 / Gemini 対応の AI 自動フォルダ提案・接続テスト・権限要求サービス
+- `src/background/trendsService.ts`：Google Trends 日本の急上昇ワード RSS 取得・XML 解析・3分キャッシュサービス
+- `src/background/youtubeTrendingMusicService.ts`：YouTube Data API v3 急上昇動画（音楽カテゴリ: `videoCategoryId=10`）取得サービス（旧）
+- `src/background/ytapi.ts`：SAPISIDHASH 認証付き YouTube 内部 API（`youtubei/v1`）クライアント（`playlistIds` / `addVideo` / `removeVideo`）
+- `src/background/taService.ts`：音楽の自動登録（急上昇ミュージック・プレイリスト自動同期）本体（`tf-ta-*` 台帳・`youtube-trending.info` / Data API 切替・3時間アラーム・20時間判定）
+- `src/background/trendingRankingService.ts`：急上昇ランキング（`youtube-trending.info` 全カテゴリ・過去日キャッシュ／YouTube Data API v3 総合・ジャンル別・クォータ使用量管理）サービス
 
 ## `src/content/`
 - `src/content/index.ts`：Content Script エントリポイント（設定読み込み・監視・各機能モジュールの初期化と適用）
@@ -18,9 +23,11 @@
 - `src/content/shortsSupplement.ts`：ショート棚の不足カードを初期データや他シェルフから補完する処理
 - `src/content/dummyThumbnails.ts`：動画・ショート等のサムネイル画像をダミー画像に差し替える機能
 - `src/content/thumbnailEnhancements.ts`：サムネイルへの再生リストクイック追加ボタン、外周 L 字登録ステータスライン、フォルダバッジ付与機能
+- `src/content/rydBadge.ts`：動画カードのサムネイル上に Return YouTube Dislike 推定低評価率バッジ（30%以上警告・3並列キュー・24時間/3000件キャッシュ）を表示するモジュール
 - `src/content/sidebarCustomize.ts`：左サイドバーのカスタマイズ（マイページ非表示・登録チャンネルボタンの独自イベント化）
 - `src/content/accountMyPageMenu.ts`：ヘッダーのアカウント内カスタムメニュー UI（マイページ・その他）
 - `src/content/customNotifications.ts`：登録チャンネル新着動画を用いた独自カスタム通知セクションと未読バッジ管理
+- `src/content/customViewHistory.ts`：再生リストデッキ・登録チャンネル整理・フォルダ別フィードのブラウザ履歴（`history.state`）管理と戻る操作時の復元制御
 - `src/content/playlistDeck.ts`：再生リスト一覧・詳細・視聴中（続きから再生）・消化キューを表示するカスタム再生リストデッキ画面およびサイドバー入口
 - `src/content/playlistFetcher.ts`：YouTube ページデータ等からのユーザー再生リストおよび再生リスト内動画の取得処理
 - `src/content/playlistPreviewMain.ts`：MAIN ワールドで動作する再生リスト動画のネイティブホバープレビュー制御
@@ -35,12 +42,25 @@
 - `src/content/subscriptionFolderFeedPage.ts`：選択フォルダ（「すべて」「未分類」「各フォルダ」）の新着動画フィード画面
 - `src/content/subscriptionSidebarTree.ts`：左サイドバー内に登録チャンネルのクイック行（すべて／未分類／チャンネル整理）とフォルダ階層ツリーを描画するモジュール
 - `src/content/subscriptionWeeklyView.ts`：ホーム画面でスマートフォルダ選択時に、登録チャンネル過去7日間の日付別アコーディオン＆動画グリッドビューを描画するモジュール
+- `src/content/trendingMusicHomeView.ts`：ホーム画面で「急上昇ミュージック」スマートフォルダ選択時に、音楽再生リストの楽曲一覧を描画するモジュール
+- `src/content/trendingRankingHomeView.ts`：ホーム画面で急上昇ランキング（`youtube-trending.info` / YouTube Data API）選択時に、1番からのナンバリング・ジャンル切替・過去日さかのぼり・API利用枠表示を行うモジュール
 - `src/content/liveScheduleView.ts`：配信中・配信予定・プレミア公開の番組表ビューと開始5分前通知バナー表示
 - `src/content/randomPlayModal.ts`：「おまかせ・まとめて再生」統合モーダル（1本ランダム抽選 / まとめて消化キュー連続再生の2モード切替）
 - `src/content/digestQueue.ts`：フォルダ横断「ワンクリック消化キュー（仮プレイリスト）」生成・連続自動再生・完了管理
 - `src/content/settingsModal.ts`：YouTube 画面中央に表示する全設定一元化モーダル（5タブ構成のシェルと状態同期）
 - `src/content/videoTagCollector.ts`：視聴中動画のハッシュタグおよび動画タグを収集して設定へ保存するモジュール
+- `src/content/randomTagSearch.ts`：検索ボックスのサジェスト先頭欄へ「タグ検索（1個／2個／3個）」ランダム検索ボタンを表示するモジュール（2個以上は `|` でOR検索）
 - `src/content/descriptionTranslator.ts`：説明欄テキストの日本語翻訳判定および Background 経由での翻訳取得・キャッシュ／重複リクエスト抑止モジュール
+- `src/content/musicDock.tsx`：ミュージックプレイヤーのマウント制御（モバイルは全画面、デスクトップは下部ミニプレイヤー＋左サイドバー「ミュージック」ボタン）
+- `src/content/mobilePivotBar.ts`：`m.youtube.com` 専用カスタム下部ナビゲーションバー（ホーム／ショート／再生リスト／ミュージック／マイページ）
+- `src/content/googleTrendsView.ts`：デスクトップ版左サイドバー「急上昇」ボタン＆時間／ジャンル切替・サムネ付きニュース表示モーダル
+- `src/content/musicTrendingAuto.ts`：再生リスト「音楽」向け YouTube 急上昇音楽の1日1回自動追加・30日後自動削除・ピン留め・残り日数表示ロジック
+- `src/content/music/MusicDockApp.tsx`：モバイル全画面向けの統合ミュージックプレイヤーアプリ（再生・再生リスト・キュー・ライブラリ）
+- `src/content/music/DesktopMiniPlayer.tsx`：デスクトップ版専用の下部ツールバー型ミニプレイヤー（音声再生特化・通常 `/watch` 遷移・キュー／再生リストドロワー）
+- `src/content/music/useDesktopAudioPlayer.ts`：デスクトップ版で同一オリジン `/watch` 隠し iframe（`musicPreviewMain.ts`）と連携し埋め込み制限を回避して音声再生するフック
+- `src/content/music/ExtensionPlaylistsView.tsx`：KubeDeck 既存の `playlistFetcher` を利用する再生リスト・楽曲一覧ビュー
+- `src/content/music/useEmbedYouTubePlayer.ts`：MAIN ワールドのネイティブプレビュー（`musicPreviewMain.ts`）と連携して再生制御するフック
+- `src/content/music/musicPreviewMain.ts`：MAIN ワールドで動作し、デスクトップは `yt-open-video-preview-action`、モバイルは `/youtubei/v1/player` 経由で動画プレビューを生成するモジュール
 
 ## `src/content/settings/`
 - `src/content/settings/helpers.ts`：設定モーダル各タブ共通のUIビルダー（カード・折りたたみカード・トグル行・ステッパー行・セレクト行・日時フォーマット）
@@ -59,6 +79,7 @@
 - `src/content/styles/04-subscriptions-hub.css`：登録チャンネル画面（過去7日間・フォルダ整理・フォルダフィード・ライブ番組表・棚卸しアシスタント）
 - `src/content/styles/05-player.css`：プレイヤー拡張UI（クイック設定ボタン・ポップアップ、タイムスタンプ、フロートコメント、カスタム終了画面、SponsorBlock、Canvasミニプレイヤー、Document PiP、リマインダー）
 - `src/content/styles/06-modals.css`：設定モーダル、タグ管理、視聴統計、おまかせ・消化キュー統合モーダル、AIフォルダ提案モーダル、スマートフォルダ編集モーダル
+- `src/content/styles/07-music-dock.css`：ホーム画面右側ミュージックプレイヤードック（CD回転・スワイプ・動画切替・ドロワー）スタイル
 
 ## `src/content/player/`
 - `src/content/player/index.ts`：視聴ページのプレイヤー拡張機能群を統合管理するエントリ
@@ -88,3 +109,27 @@
 - `src/shared/storage.ts`：`chrome.storage` を使った設定・Google Drive 同期状態の読み書き・購読・マージ処理
 - `src/shared/defaultSubscriptionFolders.ts`：既定の登録チャンネル階層フォルダ構成プリセットと適用ロジック
 - `src/shared/presetFolderChannels.ts`：CSV 分類結果から自動生成されたプリセットフォルダ別のチャンネル割り当てデータ
+- `src/shared/musicPlayerTypes.ts`：Android 対応ミュージックプレイヤーの共通型定義・デフォルト値・正規化関数
+- `src/shared/taTypes.ts`：音楽の自動登録（`tf-ta-set` / `tf-ta-led` / `tf-ta-key` / `tf-trdc-*`）の型・既定値・正規化関数
+
+## `src/music/`（Android / PWA 対応ミュージックプレイヤー）
+- `src/music/index.html`：PWA エントリ HTML（モバイル viewport・manifest 参照）
+- `src/music/main.tsx`：React マウント・Service Worker 登録
+- `src/music/App.tsx`：下部固定ナビゲーション・ミニプレイヤーバー・各ビュー統合
+- `src/music/public/manifest.webmanifest`：PWA マニフェスト
+- `src/music/public/icon.svg`：CD モチーフのアプリアイコン
+- `src/music/public/sw.js`：最小限のパススルー Service Worker
+- `src/music/services/googleWebAuth.ts`：Web / Android 向け Google OAuth 2.0 認証クライアント（PKCE / Implicit 対応）
+- `src/music/services/youtubeApi.ts`：YouTube Data API v3 再生リスト・楽曲一覧取得サービス
+- `src/music/services/driveSync.ts`：KubeDeck 本体と共通の `appDataFolder/kubedeck-settings.json` への統合同期サービス
+- `src/music/hooks/useMusicSettings.ts`：プレイヤー設定の永続化・お気に入り管理・Drive 自動同期フック
+- `src/music/hooks/useMusicQueue.ts`：再生キュー管理フック（追加・削除・並び替え・シャッフル・リピート）
+- `src/music/hooks/useYouTubePlayer.ts`：YouTube IFrame Player API・MediaSession 連携フック
+- `src/music/components/CdDiscView.tsx`：回転 CD ディスク表示・スワイプ曲切り替え・動画シームレス切替ビュー
+- `src/music/components/PlayerSettingsSheet.tsx`：プレイヤー画面上から開けるボトムシート型設定パネル
+- `src/music/components/PlayerView.tsx`：メイン再生画面（CD/動画切替・シーク・再生操作・キュー導線）
+- `src/music/components/PlaylistsView.tsx`：YouTube 再生リスト一覧および再生リスト詳細画面
+- `src/music/components/QueueView.tsx`：再生キュー一覧・並び替え・削除画面
+- `src/music/components/LibraryView.tsx`：ライブラリ画面（表示／非表示切替対応・お気に入り曲一覧）
+- `src/music/components/SettingsView.tsx`：Google ログイン・Drive 同期・プレイヤー設定画面
+- `src/music/styles/music.css`：モバイル向けダーク／ライト対応スタイルシート

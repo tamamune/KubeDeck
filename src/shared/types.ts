@@ -1,3 +1,15 @@
+import {
+  DEFAULT_MUSIC_PLAYER_SETTINGS,
+  DEFAULT_MUSIC_TRENDING_AUTO_SETTINGS,
+  MusicPlayerSettings,
+} from './musicPlayerTypes';
+export {
+  DEFAULT_MUSIC_PLAYER_SETTINGS,
+  DEFAULT_MUSIC_TRENDING_AUTO_SETTINGS,
+  type MusicPlayerSettings,
+  type MusicTrendingAutoSettings,
+} from './musicPlayerTypes';
+
 /**
  * ホーム等の動画並び替えモード
  */
@@ -378,6 +390,9 @@ export type SmartFolderRuleType =
   | 'recentUploads'
   | 'unwatchedLongVideos'
   | 'tagOrKeyword'
+  | 'trendingMusicPlaylist'
+  | 'trendingScrape'
+  | 'trendingApi'
   | 'custom';
 
 /** スマートフォルダ定義 */
@@ -399,6 +414,8 @@ export interface SmartFolderDefinition {
     excludeLive?: boolean;
     /** 日付毎に分けて表示するか（未指定時は true） */
     groupByDate?: boolean;
+    /** 急上昇ランキングの初期表示ジャンル（未指定時は 'all'） */
+    trendingCategory?: string;
     keywords?: string[];
     sourceFolderIds?: string[];
   };
@@ -622,6 +639,8 @@ export interface ExtensionSettings {
   aiFolderSuggest: AiFolderSuggestSettings;
   /** スマートフォルダ（動的自動フォルダ）定義一覧 */
   smartFolders: SmartFolderDefinition[];
+  /** Android対応ミュージックプレイヤー設定 */
+  musicPlayer: MusicPlayerSettings;
 }
 
 /**
@@ -673,4 +692,14 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   digestQueuePresets: [],
   aiFolderSuggest: { ...DEFAULT_AI_FOLDER_SUGGEST_SETTINGS },
   smartFolders: [],
+  musicPlayer: {
+    ...DEFAULT_MUSIC_PLAYER_SETTINGS,
+    favoriteTracks: [],
+    hiddenPlaylistIds: [],
+    trendingAuto: {
+      ...DEFAULT_MUSIC_TRENDING_AUTO_SETTINGS,
+      pinnedVideoIds: [],
+      addedAtMap: {},
+    },
+  },
 };

@@ -17,6 +17,22 @@ import {
   syncNow,
   updateSyncConfig,
 } from './driveSyncService';
+import { TA_ALARM_NAME } from '../shared/taTypes';
+import {
+  checkAndRunTaIfDue,
+  ensureTaAlarm,
+  scheduleTaStartupCheck,
+  taClearPlaylist,
+  taDeleteVideo,
+  taRun,
+  taToggleKeep,
+} from './taService';
+import {
+  fetchTrendingApiRanking,
+  fetchTrendingScrapeRanking,
+  getYtApiQuota,
+} from './trendingRankingService';
+import { fetchGoogleTrends } from './trendsService';
 import {
   translateTextToJapanese,
   TranslateTextRequest,
@@ -257,8 +273,12 @@ async function removeLiveReminderAlarm(videoId: string): Promise<{ ok: boolean }
   return { ok: true };
 }
 
-// ライブ開始5分前アラーム発火時の通知配信
+// ライブ開始5分前アラーム／音楽自動登録アラーム発火時の処理
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === TA_ALARM_NAME) {
+    void checkAndRunTaIfDue();
+    return;
+  }
   if (!alarm.name.startsWith(LIVE_REMINDER_ALARM_PREFIX)) return;
   const videoId = alarm.name.slice(LIVE_REMINDER_ALARM_PREFIX.length);
   if (!videoId) return;
@@ -295,7 +315,65 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
-  if (!message || typeof message !== 'object' || !('type' in message)) {
+  if (!message || typeof message !== 'object') {
+    return false;
+  }
+
+  // 音楽自動登録メッセージ API（仕様書 §7: { tf: "ta-run" | "ta-del" | "ta-keep" }）
+  if ('tf' in message) {
+    const tfMsg = message as { tf?: unknown; id?: unknown; on?: unknown };
+    if (tfMsg.tf === 'ta-run') {
+      void taRun(true)
+        .then((res) => sendResponse(res))
+        .catch((err: unknown) => {
+          sendResponse({
+            ok: false,
+            msg: err instanceof Error ? err.message : '同期エラーが発生しました。',
+            added: 0,
+            expired: 0,
+          });
+        });
+      return true;
+    }
+    if (tfMsg.tf === 'ta-del') {
+      const id = typeof tfMsg.id === 'string' ? tfMsg.id : '';
+      void taDeleteVideo(id)
+        .then((res) => sendResponse(res))
+        .catch((err: unknown) => {
+          sendResponse({
+            ok: false,
+            msg: err instanceof Error ? err.message : '削除エラーが発生しました。',
+          });
+        });
+      return true;
+    }
+    if (tfMsg.tf === 'ta-keep') {
+      const id = typeof tfMsg.id === 'string' ? tfMsg.id : '';
+      const on = Boolean(tfMsg.on);
+      void taToggleKeep(id, on)
+        .then((res) => sendResponse(res))
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
+    if (tfMsg.tf === 'ta-clear') {
+      const msg = tfMsg as { pid?: unknown; keepPinned?: unknown };
+      const pid = typeof msg.pid === 'string' ? msg.pid : '';
+      const keepPinned = msg.keepPinned !== false;
+      void taClearPlaylist(pid, keepPinned)
+        .then((res) => sendResponse(res))
+        .catch((err: unknown) => {
+          sendResponse({
+            ok: false,
+            removed: 0,
+            remaining: 0,
+            msg: err instanceof Error ? err.message : '全削除エラーが発生しました。',
+          });
+        });
+      return true;
+    }
+  }
+
+  if (!('type' in message)) {
     return false;
   }
   const type = (message as { type?: unknown }).type;
@@ -325,6 +403,91 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
       ? req.categories.filter((c): c is string => typeof c === 'string')
       : [];
     void fetchSponsorBlockSegments(videoId, categories).then((response) => sendResponse(response));
+    return true;
+  }
+
+  // Google 急上昇ワード（日本）取得リクエスト
+  if (type === 'KUBEDECK_TRENDS_FETCH') {
+    const req = message as { hours?: number; forceRefresh?: boolean };
+    const hours = typeof req.hours === 'number' ? req.hours : 24;
+    const forceRefresh = Boolean(req.forceRefresh);
+    void fetchGoogleTrends(hours, forceRefresh)
+      .then((items) => sendResponse({ ok: true, items }))
+      .catch((err: unknown) => {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Google 急上昇ワードの取得に失敗しました。',
+        });
+      });
+    return true;
+  }
+
+  // Return YouTube Dislike 低評価率取得リクエスト
+  if (type === 'KUBEDECK_RYD_FETCH') {
+    const req = message as { videoId?: string };
+    const videoId = typeof req.videoId === 'string' ? req.videoId.trim() : '';
+    if (!videoId) {
+      sendResponse({ ok: true, rate: -1 });
+      return false;
+    }
+    void fetch(
+      `https://returnyoutubedislikeapi.com/votes?videoId=${encodeURIComponent(videoId)}`,
+      { method: 'GET', cache: 'no-store' },
+    )
+      .then(async (res) => {
+        if (!res.ok) return -1;
+        const j = (await res.json()) as { likes?: unknown; dislikes?: unknown };
+        const likes = Number(j?.likes) || 0;
+        const dislikes = Number(j?.dislikes) || 0;
+        if (likes + dislikes > 0) {
+          return Math.round((dislikes / (likes + dislikes)) * 1000) / 10;
+        }
+        return -1;
+      })
+      .then((rate) => sendResponse({ ok: true, rate }))
+      .catch(() => sendResponse({ ok: true, rate: -1 }));
+    return true;
+  }
+
+  // 急上昇ランキング（youtube-trending.info 全カテゴリ・過去日対応）
+  if (type === 'KUBEDECK_TRENDING_SCRAPE_FETCH') {
+    const req = message as { dateKey?: string; forceRefresh?: boolean };
+    void fetchTrendingScrapeRanking(
+      typeof req.dateKey === 'string' ? req.dateKey : '',
+      Boolean(req.forceRefresh),
+    )
+      .then((result) => sendResponse({ ok: true, ...result }))
+      .catch((err: unknown) => {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : '急上昇ランキングの取得に失敗しました。',
+        });
+      });
+    return true;
+  }
+
+  // 急上昇ランキング（YouTube Data API v3 総合/ジャンル別）
+  if (type === 'KUBEDECK_TRENDING_API_FETCH') {
+    const req = message as { categoryId?: string; forceRefresh?: boolean };
+    void fetchTrendingApiRanking(
+      typeof req.categoryId === 'string' ? req.categoryId : 'all',
+      Boolean(req.forceRefresh),
+    )
+      .then((result) => sendResponse({ ok: true, ...result }))
+      .catch((err: unknown) => {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : 'YouTube Data API 急上昇の取得に失敗しました。',
+        });
+      });
+    return true;
+  }
+
+  // 本日の YouTube Data API v3 クォータ利用状況取得
+  if (type === 'KUBEDECK_YT_API_QUOTA_GET') {
+    void getYtApiQuota()
+      .then((quota) => sendResponse({ ok: true, quota }))
+      .catch(() => sendResponse({ ok: false }));
     return true;
   }
 
@@ -408,11 +571,19 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
 });
 
 // 初回インストール時にデフォルト設定を保存し、既存YouTubeタブへ80%ズームを適用
+ensureTaAlarm();
+
+chrome.runtime.onStartup.addListener(() => {
+  ensureTaAlarm();
+  scheduleTaStartupCheck();
+});
+
 chrome.runtime.onInstalled.addListener(async () => {
   const existing = await chrome.storage.local.get(SETTINGS_STORAGE_KEY);
   if (!existing[SETTINGS_STORAGE_KEY]) {
     await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: DEFAULT_SETTINGS });
   }
+  ensureTaAlarm();
   await applyZoomToExistingYouTubeTabs();
 });
 

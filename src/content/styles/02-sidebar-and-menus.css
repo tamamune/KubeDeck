@@ -453,8 +453,63 @@ ytd-mini-guide-renderer #items > .ytc-mini-sidebar-subs-entry {
   order: 4;
 }
 
-ytd-mini-guide-renderer #items > .ytc-mini-sidebar-settings-entry {
+ytd-mini-guide-renderer #items > .ytc-mini-sidebar-music-entry {
   order: 5;
+}
+
+ytd-mini-guide-renderer #items > .ytc-mini-sidebar-trends-entry {
+  order: 6;
+}
+
+ytd-mini-guide-renderer #items > .ytc-mini-sidebar-settings-entry {
+  order: 7;
+}
+
+/* === 展開サイドバー（フルバー）並び順：ミニバーと統一（ホーム → ショート → 再生リスト → 登録チャンネル → ミュージック → 急上昇 → 設定） === */
+ytd-guide-section-renderer #items {
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+ytd-guide-section-renderer #items > * {
+  order: 99;
+}
+
+ytd-guide-section-renderer #items > ytd-guide-entry-renderer:has(a[href='/']) {
+  order: 1;
+}
+
+ytd-guide-section-renderer #items > ytd-guide-entry-renderer:has(a[title='ショート']),
+ytd-guide-section-renderer #items > ytd-guide-entry-renderer:has(a[title='Shorts']),
+ytd-guide-section-renderer #items > ytd-guide-entry-renderer:has(a[href^='/shorts']) {
+  order: 2;
+}
+
+ytd-guide-section-renderer #items > .ytc-sidebar-playlists-entry {
+  order: 3;
+}
+
+ytd-guide-section-renderer #items > #ytc-sidebar-subs-section {
+  order: 4;
+}
+
+ytd-guide-section-renderer #items > .ytc-sidebar-music-entry {
+  order: 5;
+}
+
+ytd-guide-section-renderer #items > .ytc-sidebar-trends-entry {
+  order: 6;
+}
+
+ytd-guide-section-renderer #items > .ytc-sidebar-settings-entry {
+  order: 7;
+}
+
+/* リロード時のミニバー内ボタン／リンクの下線・崩れ防止 */
+ytd-mini-guide-renderer #items > a,
+ytd-mini-guide-renderer #items > button,
+ytd-mini-guide-renderer #items .ytc-mini-sidebar-label {
+  text-decoration: none !important;
 }
 
 /* === 展開サイドバー：KubeDeck 独自「登録チャンネル」セクション === */

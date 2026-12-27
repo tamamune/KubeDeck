@@ -14,6 +14,7 @@ const CONTENT_CSS_FILES = [
   '04-subscriptions-hub.css',
   '05-player.css',
   '06-modals.css',
+  '07-music-dock.css',
 ];
 
 /**
@@ -62,6 +63,9 @@ async function runBuild() {
   await build({
     root: rootDir,
     publicDir: false,
+    define: {
+      'process.env.NODE_ENV': JSON.stringify('production'),
+    },
     build: {
       outDir: distDir,
       emptyOutDir: false,

@@ -2,6 +2,7 @@ import { FeedFilterSettings } from '../../shared/types';
 import { previewCustomNotificationPopup } from '../customNotifications';
 import { previewWatchReminder } from '../player/watchReminders';
 import { PlaylistSummary } from '../playlistFetcher';
+import { isRydEnabled } from '../rydBadge';
 import { getEffectiveSmartFolders, openSmartFolderEditorModal } from '../smartFolders';
 import {
   createCard,
@@ -86,6 +87,24 @@ export function buildFeedDisplayTab(
       onChange: (val) => updateSettings({ pauseVideoOnTabOpen: val === 'pause' }),
     }),
   );
+  // Return YouTube Dislike 低評価率バッジ切替（仕様書準拠 id="set-ryd"）
+  const rydRow = createSelectRow<'on' | 'off'>({
+    label: '低評価率バッジ表示（RYD）',
+    help: '動画カードのサムネイル上に Return YouTube Dislike の推定低評価率（30%以上は警告表示）を表示します。',
+    value: isRydEnabled() ? 'on' : 'off',
+    options: [
+      { value: 'on', label: '表示する（既定）' },
+      { value: 'off', label: '表示しない' },
+    ],
+    onChange: () => {
+      // 実際の切替・保存・再スキャンは document の change リスナー（#set-ryd）で一元処理
+    },
+  });
+  const rydSelect = rydRow.querySelector<HTMLSelectElement>('select');
+  if (rydSelect) {
+    rydSelect.id = 'set-ryd';
+  }
+  layoutCard.appendChild(rydRow);
   container.appendChild(layoutCard);
 
   // 2. フィードノイズ非表示

@@ -10,6 +10,11 @@ import {
 } from '../shared/types';
 import { openAiFolderSuggestModal } from './aiFolderSuggestModal';
 import { renderChannelAuditView } from './channelAuditView';
+import {
+  CUSTOM_VIEW_RESTORE_EVENT,
+  CustomViewHistoryState,
+  pushCustomViewHistory,
+} from './customViewHistory';
 import { closePlaylistDeck } from './playlistDeck';
 import { closeSettingsModal } from './settingsModal';
 import { SubscriptionChannelPreviewController } from './subscriptionChannelPreview';
@@ -1636,11 +1641,15 @@ export function isSubscriptionFoldersPageOpen(): boolean {
 /**
  * 登録チャンネルフォルダ管理ページを開く
  */
-export function openSubscriptionFoldersPage(): void {
+export function openSubscriptionFoldersPage(options?: { fromHistory?: boolean }): void {
   closeFullSidebarToMini();
   window.dispatchEvent(new CustomEvent('ytc-close-folder-feed'));
   closePlaylistDeck();
   closeSettingsModal();
+
+  if (!options?.fromHistory) {
+    pushCustomViewHistory({ type: 'sub-folders' });
+  }
 
   pageOpen = true;
   document.documentElement.dataset.ytcSubFoldersOpen = 'true';
@@ -1701,6 +1710,14 @@ export function applySubscriptionFoldersPage(
     hookListenerAttached = true;
     window.addEventListener('ytc-open-subscription-folders-manage', () => {
       openSubscriptionFoldersPage();
+    });
+    window.addEventListener(CUSTOM_VIEW_RESTORE_EVENT, (e) => {
+      const detail = (e as CustomEvent<CustomViewHistoryState | null>).detail;
+      if (detail?.type === 'sub-folders') {
+        openSubscriptionFoldersPage({ fromHistory: true });
+      } else if (detail === null) {
+        closeSubscriptionFoldersPage();
+      }
     });
   }
 

@@ -1,0 +1,20 @@
+{
+  "name": "KubeDeck Music",
+  "short_name": "KD Music",
+  "description": "YouTube 再生リスト対応・KubeDeck 統合ミュージックプレイヤー",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f1115",
+  "theme_color": "#0f1115",
+  "lang": "ja",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

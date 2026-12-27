@@ -1,6 +1,12 @@
 import { loadResumeWatchList } from '../shared/storage';
 import { ExtensionSettings, ResumeWatchEntry } from '../shared/types';
 import {
+  CUSTOM_VIEW_RESTORE_EVENT,
+  CustomViewHistoryState,
+  pushCustomViewHistory,
+  replaceCustomViewHistory,
+} from './customViewHistory';
+import {
   clearActiveDigestQueue,
   getActiveDigestQueueSync,
   removeDigestQueueItem,
@@ -8,6 +14,12 @@ import {
 } from './digestQueue';
 import { renderResumeWatchCards } from './resumeWatchView';
 import { openRandomPlayModal } from './randomPlayModal';
+import {
+  getTaBadgeInfo,
+  openTrendingMusicSettingsModal,
+  refreshTaCache,
+  toggleTaKeep,
+} from './musicTrendingAuto';
 import {
   fetchPlaylistVideos,
   fetchUserPlaylists,
@@ -38,6 +50,9 @@ const playlistSortModes = new Map<string, PlaylistVideoSortMode>();
 let draggedVideo: { playlistId: string; videoId: string; setVideoId?: string } | null = null;
 
 const CUSTOM_PAGE_ID = 'ytc-custom-page';
+const SAVED_LIBRARY_GROUP_ID = '__ytc_saved_library__';
+const CLEAR_PLAYLIST_MODAL_ID = 'ytc-pl-clear-modal';
+let activeLibraryPlaylistId: string | null = null;
 const SIDEBAR_BTN_CLASS = 'ytc-sidebar-playlists-entry';
 const MINI_SIDEBAR_BTN_CLASS = 'ytc-mini-sidebar-playlists-entry';
 const SIDEBAR_SETTINGS_BTN_CLASS = 'ytc-sidebar-settings-entry';
@@ -617,6 +632,18 @@ function ensureSyncListeners(): void {
   if (syncListenersAttached) return;
   syncListenersAttached = true;
 
+  window.addEventListener(CUSTOM_VIEW_RESTORE_EVENT, (e) => {
+    const detail = (e as CustomEvent<CustomViewHistoryState | null>).detail;
+    if (detail?.type === 'playlist-deck') {
+      openPlaylistDeck({
+        fromHistory: true,
+        activeLibraryPlaylistId: detail.activeLibraryPlaylistId,
+      });
+    } else if (detail === null) {
+      closePlaylistDeck();
+    }
+  });
+
   const tryAutoSync = () => {
     if (!deckOpen) return;
     if (Date.now() - lastSyncedAt < AUTO_SYNC_COOLDOWN_MS) return;
@@ -838,8 +865,9 @@ function rerenderPlaylistGrid(playlistId: string): void {
 
   const grid = document.createElement('div');
   grid.className = 'ytc-pl-grid';
+  const isMusic = isMusicPlaylistId(playlistId);
   for (const video of sorted) {
-    grid.appendChild(createVideoCard(video));
+    grid.appendChild(createVideoCard(video, isMusic));
   }
   body.appendChild(grid);
 
@@ -915,9 +943,33 @@ function moveVideoInPlaylist(
 }
 
 /**
+ * 指定の再生リストが自作「音楽」再生リストかどうかを判定する
+ */
+function isMusicPlaylistId(playlistId: string): boolean {
+  const pl = playlistsCache?.find((p) => p.id === playlistId);
+  return Boolean(pl && !pl.isSavedLibrary && pl.title.includes('音楽'));
+}
+
+/**
+ * 音楽再生リスト表示時に tf-ta-set / tf-ta-led キャッシュを更新する
+ */
+function ensureAddedAtEntriesForMusicVideos(_videos: PlaylistVideoItem[]): void {
+  void refreshTaCache();
+}
+
+/**
+ * 動画カードの取り置き（keep）状態を Background 経由でトグルして再描画する
+ */
+function togglePinMusicVideo(playlistId: string, videoId: string): void {
+  void toggleTaKeep(videoId).then(() => {
+    rerenderPlaylistGrid(playlistId);
+  });
+}
+
+/**
  * 動画カード要素を生成する
  */
-function createVideoCard(video: PlaylistVideoItem): HTMLElement {
+function createVideoCard(video: PlaylistVideoItem, isMusicPlaylist = false): HTMLElement {
   const card = document.createElement('article');
   card.className = 'ytc-pl-card';
   card.dataset.ytcVideoId = video.videoId;
@@ -1013,6 +1065,42 @@ function createVideoCard(video: PlaylistVideoItem): HTMLElement {
     thumbLink.appendChild(duration);
   }
 
+  // 音楽再生リストの動画には「残り日数／取り置き」バッジと取り置きボタンを表示
+  if (isMusicPlaylist) {
+    const info = getTaBadgeInfo(video.videoId);
+    const isPinned = Boolean(info?.isPinned);
+
+    if (info) {
+      const retBadge = document.createElement('span');
+      retBadge.className = 'ytc-pl-retention-badge';
+      if (info.isPinned) {
+        retBadge.classList.add('is-pinned');
+      } else if (info.isUrgent) {
+        retBadge.classList.add('is-urgent');
+      }
+      retBadge.textContent = info.label;
+      thumbLink.appendChild(retBadge);
+    }
+
+    const pinBtn = document.createElement('button');
+    pinBtn.type = 'button';
+    pinBtn.className = 'ytc-pl-pin-btn';
+    if (isPinned) {
+      pinBtn.classList.add('is-pinned');
+    }
+    pinBtn.textContent = isPinned ? '📌' : '📍';
+    pinBtn.title = isPinned
+      ? '取り置きを解除（自動削除対象に戻す）'
+      : '取り置き（自動削除・全削除から保護）';
+    pinBtn.setAttribute('aria-label', pinBtn.title);
+    pinBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      togglePinMusicVideo(video.playlistId, video.videoId);
+    });
+    thumbLink.appendChild(pinBtn);
+  }
+
   const meta = document.createElement('div');
   meta.className = 'ytc-pl-meta';
 
@@ -1063,6 +1151,143 @@ function createVideoCard(video: PlaylistVideoItem): HTMLElement {
 /**
  * カスタム再生リスト画面全体を描画する
  */
+/**
+ * 指定した再生リスト内の全動画を Background の YTA（SAPISIDHASH）経由で一括削除する
+ */
+async function clearPlaylistAllVideos(
+  playlistId: string,
+  keepPinned: boolean,
+  onProgress: (text: string) => void,
+): Promise<number> {
+  onProgress('Background（YouTube 内部 API）で全削除を実行しています...');
+  const res = (await chrome.runtime.sendMessage({
+    tf: 'ta-clear',
+    pid: playlistId,
+    keepPinned,
+  })) as { ok?: boolean; removed?: number; remaining?: number; msg?: string } | undefined;
+
+  if (!res?.ok) {
+    throw new Error(res?.msg || '再生リストの全削除に失敗しました。');
+  }
+
+  await refreshTaCache();
+  videosCache.delete(playlistId);
+  videosError.delete(playlistId);
+  const remainingCount = typeof res.remaining === 'number' ? res.remaining : 0;
+  if (playlistsCache) {
+    playlistsCache = playlistsCache.map((p) =>
+      p.id === playlistId ? { ...p, countText: `${remainingCount} 本の動画` } : p,
+    );
+  }
+  return typeof res.removed === 'number' ? res.removed : 0;
+}
+
+/**
+ * 再生リスト全削除の確認ポップアップを表示する
+ */
+function openClearPlaylistConfirmModal(pl: PlaylistSummary): void {
+  const existing = document.getElementById(CLEAR_PLAYLIST_MODAL_ID);
+  if (existing) existing.remove();
+
+  let busy = false;
+
+  const backdrop = document.createElement('div');
+  backdrop.id = CLEAR_PLAYLIST_MODAL_ID;
+  backdrop.setAttribute('role', 'dialog');
+  backdrop.setAttribute('aria-modal', 'true');
+
+  const card = document.createElement('div');
+  card.className = 'ytc-pl-clear-card';
+
+  const heading = document.createElement('h3');
+  heading.className = 'ytc-pl-clear-title';
+  heading.textContent = '再生リストを空にしますか？';
+
+  const desc = document.createElement('p');
+  desc.className = 'ytc-pl-clear-desc';
+  const countInfo = pl.countText ? `（${pl.countText}）` : '';
+  desc.textContent = `「${pl.title}」${countInfo}内の動画を削除します。この操作は元に戻せません。`;
+
+  const keepPinnedRow = document.createElement('label');
+  keepPinnedRow.className = 'ytc-tm-toggle';
+  const keepPinnedLabel = document.createElement('span');
+  keepPinnedLabel.textContent = 'ピン留めした動画は削除せず残す';
+  const keepPinnedInput = document.createElement('input');
+  keepPinnedInput.type = 'checkbox';
+  keepPinnedInput.checked = true;
+  keepPinnedRow.append(keepPinnedLabel, keepPinnedInput);
+
+  const status = document.createElement('p');
+  status.className = 'ytc-pl-clear-status';
+  status.hidden = true;
+
+  const actions = document.createElement('div');
+  actions.className = 'ytc-pl-clear-actions';
+
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'ytc-pl-clear-cancel-btn';
+  cancelBtn.textContent = '削除しない';
+
+  const confirmBtn = document.createElement('button');
+  confirmBtn.type = 'button';
+  confirmBtn.className = 'ytc-pl-clear-confirm-btn';
+  confirmBtn.textContent = '本当に削除する';
+
+  const closeModal = () => {
+    if (busy) return;
+    window.removeEventListener('keydown', onKeyDown);
+    backdrop.remove();
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      closeModal();
+    }
+  };
+
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) closeModal();
+  });
+  cancelBtn.addEventListener('click', closeModal);
+
+  confirmBtn.addEventListener('click', () => {
+    if (busy) return;
+    busy = true;
+    cancelBtn.disabled = true;
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = '削除中...';
+    status.hidden = false;
+    status.classList.remove('is-error');
+    status.textContent = '再生リストの動画を確認しています...';
+
+    void clearPlaylistAllVideos(pl.id, keepPinnedInput.checked, (text) => {
+      status.textContent = text;
+    })
+      .then(() => {
+        busy = false;
+        window.removeEventListener('keydown', onKeyDown);
+        backdrop.remove();
+        renderDeck();
+      })
+      .catch((err) => {
+        busy = false;
+        cancelBtn.disabled = false;
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = '本当に削除する';
+        status.classList.add('is-error');
+        status.textContent =
+          err instanceof Error ? err.message : '全削除中にエラーが発生しました。';
+      });
+  });
+
+  actions.append(cancelBtn, confirmBtn);
+  card.append(heading, desc, keepPinnedRow, status, actions);
+  backdrop.appendChild(card);
+  window.addEventListener('keydown', onKeyDown);
+  document.body.appendChild(backdrop);
+}
+
 function renderDeck(): void {
   if (!deckOpen) return;
   const page = ensureCustomPageContainer();
@@ -1321,14 +1546,30 @@ function renderDeck(): void {
     return;
   }
 
+  const ownPlaylists = ordered.filter((pl) => !pl.isSavedLibrary);
+  const savedLibraryPlaylists = ordered.filter((pl) => Boolean(pl.isSavedLibrary));
+
   const listWrap = document.createElement('div');
   listWrap.className = 'ytc-pl-list';
 
-  ordered.forEach((pl, index) => {
-    const collapsed = isPlaylistCollapsed(pl.id, index, collapsedMap);
+  const buildPlaylistSection = (
+    pl: PlaylistSummary,
+    index: number,
+    siblings: PlaylistSummary[],
+    isLibraryChild: boolean,
+    forceExpanded = false,
+  ): HTMLElement => {
+    const collapsed = forceExpanded
+      ? false
+      : isLibraryChild
+        ? collapsedMap[pl.id] ?? true
+        : isPlaylistCollapsed(pl.id, index, collapsedMap);
 
     const section = document.createElement('section');
     section.className = 'ytc-pl-section';
+    if (isLibraryChild) {
+      section.classList.add('ytc-pl-library-child');
+    }
     section.dataset.playlistId = pl.id;
     section.classList.toggle('ytc-pl-collapsed', collapsed);
 
@@ -1428,7 +1669,7 @@ function renderDeck(): void {
     upBtn.disabled = index === 0;
     upBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      movePlaylistByOffset(ordered, index, -1);
+      movePlaylistByOffset(siblings, index, -1);
     });
 
     const downBtn = document.createElement('button');
@@ -1436,10 +1677,10 @@ function renderDeck(): void {
     downBtn.className = 'ytc-pl-ctrl-btn';
     downBtn.textContent = '↓';
     downBtn.title = '下へ移動';
-    downBtn.disabled = index === ordered.length - 1;
+    downBtn.disabled = index === siblings.length - 1;
     downBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      movePlaylistByOffset(ordered, index, 1);
+      movePlaylistByOffset(siblings, index, 1);
     });
 
     const openLink = document.createElement('a');
@@ -1451,7 +1692,34 @@ function renderDeck(): void {
       e.stopPropagation();
     });
 
-    controls.append(sortSelect, upBtn, downBtn, openLink);
+    controls.append(sortSelect);
+    if (!isLibraryChild && pl.title.includes('音楽')) {
+      const trendingBtn = document.createElement('button');
+      trendingBtn.type = 'button';
+      trendingBtn.className = 'ytc-pl-ctrl-btn ytc-pl-trending-btn';
+      trendingBtn.textContent = '急上昇設定';
+      trendingBtn.title = 'YouTube 急上昇音楽の自動追加・30日後自動削除設定';
+      trendingBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void openTrendingMusicSettingsModal(pl.id, (pid) => {
+          videosCache.delete(pid);
+          void ensureVideosLoaded(pid);
+        });
+      });
+      controls.appendChild(trendingBtn);
+
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'ytc-pl-ctrl-btn ytc-pl-clear-btn';
+      clearBtn.textContent = '全削除';
+      clearBtn.title = `「${pl.title}」内の動画をすべて削除して空にする`;
+      clearBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openClearPlaylistConfirmModal(pl);
+      });
+      controls.appendChild(clearBtn);
+    }
+    controls.append(upBtn, downBtn, openLink);
     plHeader.append(dragHandle, chevron, title, count, controls);
 
     plHeader.addEventListener('click', (e) => {
@@ -1465,7 +1733,7 @@ function renderDeck(): void {
       };
       // 初回トグル時に他項目の現在のデフォルト開閉状態を確定させておく
       if (Object.keys(collapsedMap).length === 0) {
-        ordered.forEach((other, idx) => {
+        ownPlaylists.forEach((other, idx) => {
           if (other.id !== pl.id) {
             nextMap[other.id] = idx !== 0;
           }
@@ -1511,11 +1779,15 @@ function renderDeck(): void {
         empty.textContent = '表示できる動画がありません。';
         body.appendChild(empty);
       } else {
+        const isMusicPl = !isLibraryChild && pl.title.includes('音楽');
+        if (isMusicPl) {
+          ensureAddedAtEntriesForMusicVideos(cached);
+        }
         const grid = document.createElement('div');
         grid.className = 'ytc-pl-grid';
         const sortedVideos = sortPlaylistVideos(cached, playlistSortModes.get(pl.id) ?? 'default');
         for (const video of sortedVideos) {
-          grid.appendChild(createVideoCard(video));
+          grid.appendChild(createVideoCard(video, isMusicPl));
         }
         body.appendChild(grid);
       }
@@ -1523,8 +1795,131 @@ function renderDeck(): void {
       section.appendChild(body);
     }
 
-    listWrap.appendChild(section);
+    return section;
+  };
+
+  ownPlaylists.forEach((pl, index) => {
+    listWrap.appendChild(buildPlaylistSection(pl, index, ownPlaylists, false));
   });
+
+  // ライブラリに保存された再生リストは「ライブラリ」1つの蛇腹グループにまとめる
+  if (savedLibraryPlaylists.length > 0) {
+    const groupCollapsed = collapsedMap[SAVED_LIBRARY_GROUP_ID] ?? true;
+    const groupSection = document.createElement('section');
+    groupSection.className = 'ytc-pl-section ytc-pl-library-group';
+    groupSection.dataset.playlistId = SAVED_LIBRARY_GROUP_ID;
+    groupSection.classList.toggle('ytc-pl-collapsed', groupCollapsed);
+
+    const groupHeader = document.createElement('div');
+    groupHeader.className = 'ytc-pl-header';
+
+    const chevron = document.createElement('span');
+    chevron.className = 'ytc-pl-chevron';
+    chevron.textContent = groupCollapsed ? '▶' : '▼';
+
+    const title = document.createElement('span');
+    title.className = 'ytc-pl-title';
+    title.textContent = 'ライブラリ';
+
+    const count = document.createElement('span');
+    count.className = 'ytc-pl-count';
+    count.textContent = `${savedLibraryPlaylists.length} 件の再生リスト`;
+
+    groupHeader.append(chevron, title, count);
+    groupHeader.addEventListener('click', () => {
+      if (!groupCollapsed) {
+        dispatchTerminatePreview();
+      }
+      saveCollapsedMap({
+        ...collapsedMap,
+        [SAVED_LIBRARY_GROUP_ID]: !groupCollapsed,
+      });
+    });
+
+    groupSection.appendChild(groupHeader);
+
+    if (!groupCollapsed) {
+      const groupBody = document.createElement('div');
+      groupBody.className = 'ytc-pl-body ytc-pl-library-body';
+
+      // サムネイルカードグリッドでライブラリ一覧を表示
+      const libGrid = document.createElement('div');
+      libGrid.className = 'ytc-pl-library-grid';
+
+      savedLibraryPlaylists.forEach((pl) => {
+        const isSelected = activeLibraryPlaylistId === pl.id;
+        const card = document.createElement('div');
+        card.className = 'ytc-pl-library-card';
+        if (isSelected) {
+          card.classList.add('is-active');
+        }
+        card.addEventListener('click', (e) => {
+          if ((e.target as HTMLElement).closest('a')) return;
+          if (activeLibraryPlaylistId && activeLibraryPlaylistId !== pl.id) {
+            dispatchTerminatePreview();
+          }
+          activeLibraryPlaylistId = activeLibraryPlaylistId === pl.id ? null : pl.id;
+          replaceCustomViewHistory({
+            type: 'playlist-deck',
+            activeLibraryPlaylistId,
+          });
+          renderDeck();
+        });
+
+        const thumbWrap = document.createElement('div');
+        thumbWrap.className = 'ytc-pl-library-thumb-wrap';
+        if (pl.thumbnailUrl) {
+          const img = document.createElement('img');
+          img.className = 'ytc-pl-library-thumb';
+          img.src = pl.thumbnailUrl;
+          img.alt = '';
+          img.loading = 'lazy';
+          thumbWrap.appendChild(img);
+        }
+        if (pl.countText) {
+          const badge = document.createElement('span');
+          badge.className = 'ytc-pl-library-badge';
+          badge.textContent = pl.countText;
+          thumbWrap.appendChild(badge);
+        }
+
+        const footer = document.createElement('div');
+        footer.className = 'ytc-pl-library-card-footer';
+
+        const cardTitle = document.createElement('span');
+        cardTitle.className = 'ytc-pl-library-card-title';
+        cardTitle.textContent = pl.title;
+
+        const openLink = document.createElement('a');
+        openLink.className = 'ytc-pl-ctrl-btn ytc-pl-open-link';
+        openLink.href = pl.url;
+        openLink.textContent = '↗';
+        openLink.title = '元の再生リストページを開く';
+        openLink.addEventListener('click', (e) => e.stopPropagation());
+
+        footer.append(cardTitle, openLink);
+        card.append(thumbWrap, footer);
+        libGrid.appendChild(card);
+      });
+
+      groupBody.appendChild(libGrid);
+
+      // 選択中のライブラリ再生リストの動画一覧を下部に展開表示
+      const selectedIdx = activeLibraryPlaylistId
+        ? savedLibraryPlaylists.findIndex((p) => p.id === activeLibraryPlaylistId)
+        : -1;
+      if (selectedIdx >= 0) {
+        const selectedPl = savedLibraryPlaylists[selectedIdx];
+        groupBody.appendChild(
+          buildPlaylistSection(selectedPl, selectedIdx, savedLibraryPlaylists, true, true),
+        );
+      }
+
+      groupSection.appendChild(groupBody);
+    }
+
+    listWrap.appendChild(groupSection);
+  }
 
   page.appendChild(listWrap);
   if (settings) {
@@ -1539,10 +1934,24 @@ function renderDeck(): void {
 /**
  * カスタム再生リスト画面を開く
  */
-function openPlaylistDeck(): void {
+function openPlaylistDeck(options?: {
+  fromHistory?: boolean;
+  activeLibraryPlaylistId?: string | null;
+}): void {
   window.dispatchEvent(new CustomEvent('ytc-close-folder-feed'));
   closeSettingsModal();
   closeSubscriptionFoldersPage();
+
+  const prevLibId = activeLibraryPlaylistId;
+  if (options?.fromHistory && options.activeLibraryPlaylistId !== undefined) {
+    activeLibraryPlaylistId = options.activeLibraryPlaylistId;
+  } else if (!options?.fromHistory) {
+    pushCustomViewHistory({
+      type: 'playlist-deck',
+      activeLibraryPlaylistId,
+    });
+  }
+
   const wasOpen = deckOpen;
   deckOpen = true;
   document.documentElement.dataset.ytcPlaylistDeckOpen = 'true';
@@ -1557,6 +1966,8 @@ function openPlaylistDeck(): void {
       renderDeck();
     }
     void loadPlaylists(false);
+  } else if (options?.fromHistory && prevLibId !== activeLibraryPlaylistId) {
+    renderDeck();
   }
 }
 

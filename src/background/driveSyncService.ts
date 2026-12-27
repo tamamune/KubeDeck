@@ -36,6 +36,7 @@ import {
   TOKEN_REFRESH_ALARM_NAME,
   withValidToken,
 } from './googleAuthClient';
+import { loadTaLedger, loadTaSettings, saveTaLedger, saveTaSettings } from './taService';
 import {
   downloadSettingsFile,
   DriveApiError,
@@ -176,12 +177,16 @@ export async function pushToDrive(interactive = true): Promise<SyncMessageRespon
       updatedAt: currentState.localUpdatedAt > 0 ? currentState.localUpdatedAt : now,
       settings: stripLocalSecretsForSync(settings),
     };
-    const [resumeWatchList, resumeCompletedVideoIds] = await Promise.all([
+    const [resumeWatchList, resumeCompletedVideoIds, taSet, taLed] = await Promise.all([
       loadResumeWatchList(settings.player.resumeWatch.maxEntries),
       loadResumeCompletedVideoIds(),
+      loadTaSettings(),
+      loadTaLedger(),
     ]);
     envelope.resumeWatchList = resumeWatchList;
     envelope.resumeCompletedVideoIds = resumeCompletedVideoIds;
+    envelope.taSet = taSet;
+    envelope.taLed = taLed;
     if (currentState.syncWatchStats) {
       const stats = await loadWatchStats();
       envelope.watchStats = filterRecentWatchStats(stats, 12);
@@ -302,6 +307,12 @@ export async function pullFromDrive(interactive = true): Promise<SyncMessageResp
           saveResumeWatchList(mergedResume.list, maxEntries),
           saveResumeCompletedVideoIds(mergedResume.completedIds),
         ]);
+      }
+      if (result.envelope.taSet) {
+        await saveTaSettings(result.envelope.taSet);
+      }
+      if (result.envelope.taLed) {
+        await saveTaLedger(result.envelope.taLed);
       }
     } finally {
       // storage.onChanged イベントが非同期に届く可能性を考慮して少し遅らせて解除する
@@ -508,6 +519,12 @@ export async function syncNow(interactive = true): Promise<SyncMessageResponse> 
             saveResumeWatchList(mergedResume.list, maxEntries),
             saveResumeCompletedVideoIds(mergedResume.completedIds),
           ]);
+        }
+        if (remote.envelope.taSet) {
+          await saveTaSettings(remote.envelope.taSet);
+        }
+        if (remote.envelope.taLed) {
+          await saveTaLedger(remote.envelope.taLed);
         }
       } finally {
         setTimeout(() => {

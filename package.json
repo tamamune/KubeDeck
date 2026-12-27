@@ -7,7 +7,10 @@
   "scripts": {
     "dev": "vite",
     "build": "node scripts/build.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "dev:music": "vite --config vite.music.config.ts",
+    "build:music": "vite build --config vite.music.config.ts",
+    "preview:music": "vite preview --config vite.music.config.ts --host"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",

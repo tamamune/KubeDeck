@@ -1,4 +1,6 @@
 import { loadWatchStats } from '../shared/storage';
+import { TA_KEY_KEY } from '../shared/taTypes';
+import type { YtApiQuotaStatus } from '../background/trendingRankingService';
 import {
   ExtensionSettings,
   SmartFolderDefinition,
@@ -13,6 +15,9 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 
 /** 組み込み「過去7日間のリスト」スマートフォルダID */
 export const WEEKLY_SUBS_SMART_FOLDER_ID = 'smart_weekly_subs';
+
+/** 組み込み「急上昇ミュージック」スマートフォルダID */
+export const TRENDING_MUSIC_SMART_FOLDER_ID = 'smart_trending_music';
 
 /** 組み込みスマートフォルダの初期プリセット */
 export const DEFAULT_BUILT_IN_SMART_FOLDERS: SmartFolderDefinition[] = [
@@ -86,6 +91,19 @@ export const DEFAULT_BUILT_IN_SMART_FOLDERS: SmartFolderDefinition[] = [
       excludeShorts: true,
       excludeLive: false,
       groupByDate: true,
+    },
+  },
+  {
+    id: TRENDING_MUSIC_SMART_FOLDER_ID,
+    name: '急上昇ミュージック',
+    icon: '♪',
+    enabled: true,
+    builtIn: true,
+    ruleType: 'trendingMusicPlaylist',
+    params: {
+      excludeShorts: false,
+      excludeLive: false,
+      groupByDate: false,
     },
   },
 ];
@@ -329,17 +347,7 @@ export function parseDurationSeconds(text: string): number | null {
  */
 export function getEffectiveSmartFolders(settings: ExtensionSettings): SmartFolderDefinition[] {
   if (settings.smartFolders && settings.smartFolders.length > 0) {
-    if (settings.smartFolders.some((f) => f.id === WEEKLY_SUBS_SMART_FOLDER_ID)) {
-      return settings.smartFolders;
-    }
-    const weeklyPreset = DEFAULT_BUILT_IN_SMART_FOLDERS.find(
-      (f) => f.id === WEEKLY_SUBS_SMART_FOLDER_ID,
-    );
-    if (!weeklyPreset) return settings.smartFolders;
-    const copy = [...settings.smartFolders];
-    const insertIdx = copy.length > 0 && copy[0].id === 'smart_top_watched' ? 1 : 0;
-    copy.splice(insertIdx, 0, { ...weeklyPreset, params: { ...weeklyPreset.params } });
-    return copy;
+    return settings.smartFolders;
   }
   return DEFAULT_BUILT_IN_SMART_FOLDERS.map((f) => ({
     ...f,
@@ -625,6 +633,9 @@ function renderEditorModal(): void {
       { value: 'recentUploads', label: '直近の新着' },
       { value: 'unwatchedLongVideos', label: '未視聴の長尺動画' },
       { value: 'tagOrKeyword', label: 'タグ／キーワード一致' },
+      { value: 'trendingScrape', label: '急上昇ランキング（youtube-trending.info）' },
+      { value: 'trendingApi', label: '急上昇ランキング（YouTube Data API）' },
+      { value: 'trendingMusicPlaylist', label: '急上昇ミュージック（再生リスト）' },
       { value: 'custom', label: 'カスタム組み合わせ' },
     ] as const) {
       const o = document.createElement('option');
@@ -634,83 +645,205 @@ function renderEditorModal(): void {
       ruleSelect.appendChild(o);
     }
     ruleSelect.addEventListener('change', () => {
-      updateCurrent({ ruleType: ruleSelect.value as SmartFolderRuleType });
+      const nextRule = ruleSelect.value as SmartFolderRuleType;
+      const patch: Partial<SmartFolderDefinition> = { ruleType: nextRule };
+      // 既定名「スマートフォルダ N」のままなら分かりやすい名前・アイコンを自動提案
+      if (/^スマートフォルダ \d+$/.test(current.name)) {
+        if (nextRule === 'trendingScrape') {
+          patch.name = '急上昇ランキング';
+          patch.icon = '🔥';
+        } else if (nextRule === 'trendingApi') {
+          patch.name = '急上昇 (API)';
+          patch.icon = '📊';
+        } else if (nextRule === 'trendingMusicPlaylist') {
+          patch.name = '急上昇ミュージック';
+          patch.icon = '♪';
+        }
+      }
+      if (nextRule === 'trendingScrape' || nextRule === 'trendingApi') {
+        patch.params = { ...current.params, trendingCategory: 'all' };
+      }
+      updateCurrent(patch);
       renderEditorModal();
     });
     const ruleWrap = el('label', 'ytc-modal-dq-field ytc-ai-field-wide');
     ruleWrap.append(el('span', '', 'ルール種別'), ruleSelect);
 
-    const hoursInput = document.createElement('input');
-    hoursInput.type = 'number';
-    hoursInput.className = 'ytc-rp-input';
-    hoursInput.placeholder = '例: 24';
-    hoursInput.value = current.params.publishedWithinHours ? String(current.params.publishedWithinHours) : '';
-    hoursInput.addEventListener('change', () => {
-      const n = Number(hoursInput.value);
-      updateParams({ publishedWithinHours: hoursInput.value && n > 0 ? Math.floor(n) : undefined });
-    });
-    const hoursWrap = el('label', 'ytc-modal-dq-field');
-    hoursWrap.append(el('span', '', '公開から何時間以内'), hoursInput);
+    const isTrendingScrape = current.ruleType === 'trendingScrape';
+    const isTrendingApi = current.ruleType === 'trendingApi';
+    const isTrendingMusic = current.ruleType === 'trendingMusicPlaylist';
 
-    const minDurInput = document.createElement('input');
-    minDurInput.type = 'number';
-    minDurInput.className = 'ytc-rp-input';
-    minDurInput.placeholder = '例: 30';
-    minDurInput.value = current.params.minDurationSec ? String(Math.round(current.params.minDurationSec / 60)) : '';
-    minDurInput.addEventListener('change', () => {
-      const n = Number(minDurInput.value);
-      updateParams({ minDurationSec: minDurInput.value && n >= 0 ? Math.floor(n * 60) : undefined });
-    });
-    const minDurWrap = el('label', 'ytc-modal-dq-field');
-    minDurWrap.append(el('span', '', '最小動画尺（分）'), minDurInput);
-
-    const kwInput = document.createElement('input');
-    kwInput.type = 'text';
-    kwInput.className = 'ytc-rp-input';
-    kwInput.placeholder = 'カンマ区切り（例: AI, TypeScript, キャンプ）';
-    kwInput.value = (current.params.keywords ?? []).join(', ');
-    kwInput.addEventListener('change', () => {
-      const listVal = kwInput.value
-        .split(/[,、]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      updateParams({ keywords: listVal });
-    });
-    const kwWrap = el('label', 'ytc-modal-dq-field ytc-ai-field-wide');
-    kwWrap.append(el('span', '', 'タグ／キーワード（OR 部分一致）'), kwInput);
-
-    grid.append(nameWrap, iconWrap, ruleWrap, hoursWrap, minDurWrap, kwWrap);
-    right.appendChild(grid);
-
-    const checks = el('div', 'ytc-rp-checks');
-    const addCheck = (label: string, val: boolean, cb: (v: boolean) => void) => {
-      const l = el('label', 'ytc-rp-check');
-      const i = document.createElement('input');
-      i.type = 'checkbox';
-      i.checked = val;
-      i.addEventListener('change', () => cb(i.checked));
-      l.append(i, el('span', '', label));
-      checks.appendChild(l);
-    };
-    addCheck('未視聴のみ', Boolean(current.params.unwatchedOnly), (v) => updateParams({ unwatchedOnly: v }));
-    addCheck('Shorts除外', Boolean(current.params.excludeShorts), (v) => updateParams({ excludeShorts: v }));
-    addCheck('ライブ除外', Boolean(current.params.excludeLive), (v) => updateParams({ excludeLive: v }));
-    addCheck('日付毎に分ける', current.params.groupByDate !== false, (v) =>
-      updateParams({ groupByDate: v }),
-    );
-    right.appendChild(checks);
-
-    if (!current.builtIn) {
-      const delBtn = el('button', 'ytc-rp-btn is-danger', 'このスマートフォルダを削除');
-      delBtn.type = 'button';
-      delBtn.addEventListener('click', () => {
-        draftFolders = draftFolders.filter((f) => f.id !== current.id);
-        selectedId = draftFolders[0]?.id ?? '';
-        saveDraftFolders();
-        closeSmartFolderEditorModal();
+    if (isTrendingScrape) {
+      grid.append(nameWrap, iconWrap, ruleWrap);
+      right.appendChild(grid);
+      right.appendChild(
+        el(
+          'div',
+          'ytc-rp-muted',
+          'ホーム画面で 1 番からの総合ランキング表示・右上の日付選択による過去日さかのぼりが利用できます（API キー不要）。',
+        ),
+      );
+    } else if (isTrendingApi) {
+      const catSelect = document.createElement('select');
+      catSelect.className = 'ytc-rp-select';
+      const catOptions = [
+        { value: 'all', label: 'すべて（総合）' },
+        { value: '10', label: '音楽' },
+        { value: '20', label: 'ゲーム' },
+        { value: '24', label: 'エンタメ' },
+        { value: '17', label: 'スポーツ' },
+        { value: '25', label: 'ニュースと政治' },
+        { value: '28', label: '科学と技術' },
+        { value: '1', label: '映画とアニメ' },
+        { value: '22', label: 'ブログ' },
+        { value: '23', label: 'コメディ' },
+        { value: '26', label: 'ハウツーとスタイル' },
+        { value: '15', label: 'ペットと動物' },
+        { value: '2', label: '自動車と乗り物' },
+      ];
+      const activeCat = current.params.trendingCategory || 'all';
+      for (const opt of catOptions) {
+        const o = document.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        o.selected = activeCat === opt.value;
+        catSelect.appendChild(o);
+      }
+      catSelect.addEventListener('change', () => {
+        updateParams({ trendingCategory: catSelect.value });
       });
-      right.appendChild(delBtn);
+      const catWrap = el('label', 'ytc-modal-dq-field ytc-ai-field-wide');
+      catWrap.append(el('span', '', '初期表示ジャンル'), catSelect);
+
+      grid.append(nameWrap, iconWrap, ruleWrap, catWrap);
+      right.appendChild(grid);
+
+      const keyInput = document.createElement('input');
+      keyInput.type = 'password';
+      keyInput.className = 'ytc-rp-input';
+      keyInput.placeholder = 'AIza...（ローカル専用・Drive非同期）';
+      keyInput.addEventListener('change', () => {
+        void chrome.storage.local.set({ [TA_KEY_KEY]: keyInput.value.trim() });
+      });
+      void chrome.storage.local.get(TA_KEY_KEY).then((res) => {
+        if (typeof res[TA_KEY_KEY] === 'string' && keyInput.isConnected) {
+          keyInput.value = res[TA_KEY_KEY];
+        }
+      });
+      const keyWrap = el('label', 'ytc-modal-dq-field ytc-ai-field-wide');
+      keyWrap.append(el('span', '', 'YouTube Data API v3 キー（音楽自動登録と共用）'), keyInput);
+      right.appendChild(keyWrap);
+
+      const quotaBox = el('div', 'ytc-rp-muted', '本日の API 利用枠を読み込み中...');
+      right.appendChild(quotaBox);
+      void chrome.runtime
+        .sendMessage({ type: 'KUBEDECK_YT_API_QUOTA_GET' })
+        .then((res: { ok?: boolean; quota?: YtApiQuotaStatus } | undefined) => {
+          if (!quotaBox.isConnected) return;
+          if (res?.ok && res.quota) {
+            quotaBox.textContent = `本日のAPI使用量: ${res.quota.used.toLocaleString()} / ${res.quota.limit.toLocaleString()} unit（残り ${res.quota.remaining.toLocaleString()} unit）`;
+          } else {
+            quotaBox.textContent = 'API利用枠の取得に失敗しました。';
+          }
+        })
+        .catch(() => {
+          if (quotaBox.isConnected) {
+            quotaBox.textContent = 'API利用枠の取得に失敗しました。';
+          }
+        });
+    } else if (isTrendingMusic) {
+      grid.append(nameWrap, iconWrap, ruleWrap);
+      right.appendChild(grid);
+      right.appendChild(
+        el(
+          'div',
+          'ytc-rp-muted',
+          '再生リスト「音楽」で自動同期している急上昇ミュージック再生リストをホーム画面上に表示します。対象リストはホーム画面の「⚙ 同期設定」から変更できます。',
+        ),
+      );
+    } else {
+      const hoursInput = document.createElement('input');
+      hoursInput.type = 'number';
+      hoursInput.className = 'ytc-rp-input';
+      hoursInput.placeholder = '例: 24';
+      hoursInput.value = current.params.publishedWithinHours ? String(current.params.publishedWithinHours) : '';
+      hoursInput.addEventListener('change', () => {
+        const n = Number(hoursInput.value);
+        updateParams({ publishedWithinHours: hoursInput.value && n > 0 ? Math.floor(n) : undefined });
+      });
+      const hoursWrap = el('label', 'ytc-modal-dq-field');
+      hoursWrap.append(el('span', '', '公開から何時間以内'), hoursInput);
+
+      const minDurInput = document.createElement('input');
+      minDurInput.type = 'number';
+      minDurInput.className = 'ytc-rp-input';
+      minDurInput.placeholder = '例: 30';
+      minDurInput.value = current.params.minDurationSec ? String(Math.round(current.params.minDurationSec / 60)) : '';
+      minDurInput.addEventListener('change', () => {
+        const n = Number(minDurInput.value);
+        updateParams({ minDurationSec: minDurInput.value && n >= 0 ? Math.floor(n * 60) : undefined });
+      });
+      const minDurWrap = el('label', 'ytc-modal-dq-field');
+      minDurWrap.append(el('span', '', '最小動画尺（分）'), minDurInput);
+
+      const kwInput = document.createElement('input');
+      kwInput.type = 'text';
+      kwInput.className = 'ytc-rp-input';
+      kwInput.placeholder = 'カンマ区切り（例: AI, TypeScript, キャンプ）';
+      kwInput.value = (current.params.keywords ?? []).join(', ');
+      kwInput.addEventListener('change', () => {
+        const listVal = kwInput.value
+          .split(/[,、]/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        updateParams({ keywords: listVal });
+      });
+      const kwWrap = el('label', 'ytc-modal-dq-field ytc-ai-field-wide');
+      kwWrap.append(el('span', '', 'タグ／キーワード（OR 部分一致）'), kwInput);
+
+      grid.append(nameWrap, iconWrap, ruleWrap, hoursWrap, minDurWrap, kwWrap);
+      right.appendChild(grid);
+
+      const checks = el('div', 'ytc-rp-checks');
+      const addCheck = (label: string, val: boolean, cb: (v: boolean) => void) => {
+        const l = el('label', 'ytc-rp-check');
+        const i = document.createElement('input');
+        i.type = 'checkbox';
+        i.checked = val;
+        i.addEventListener('change', () => cb(i.checked));
+        l.append(i, el('span', '', label));
+        checks.appendChild(l);
+      };
+      addCheck('未視聴のみ', Boolean(current.params.unwatchedOnly), (v) => updateParams({ unwatchedOnly: v }));
+      addCheck('Shorts除外', Boolean(current.params.excludeShorts), (v) => updateParams({ excludeShorts: v }));
+      addCheck('ライブ除外', Boolean(current.params.excludeLive), (v) => updateParams({ excludeLive: v }));
+      addCheck('日付毎に分ける', current.params.groupByDate !== false, (v) =>
+        updateParams({ groupByDate: v }),
+      );
+      right.appendChild(checks);
     }
+
+    const delBtn = el('button', 'ytc-rp-btn is-danger', 'このスマートフォルダを削除');
+    delBtn.type = 'button';
+    delBtn.addEventListener('click', () => {
+      const deletedId = current.id;
+      draftFolders = draftFolders.filter((f) => f.id !== deletedId);
+      selectedId = draftFolders[0]?.id ?? '';
+      invalidateSmartFolderCache();
+      if (editorSettings?.feedFilter.activeSmartFolderId === deletedId) {
+        editorUpdateCb?.({
+          smartFolders: draftFolders,
+          feedFilter: {
+            ...editorSettings.feedFilter,
+            activeSmartFolderId: null,
+          },
+        });
+      } else {
+        editorUpdateCb?.({ smartFolders: draftFolders });
+      }
+      closeSmartFolderEditorModal();
+    });
+    right.appendChild(delBtn);
   }
 
   body.appendChild(right);

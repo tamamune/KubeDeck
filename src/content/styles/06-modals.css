@@ -2602,3 +2602,544 @@ html[dark] .ytc-modal-profile-field-label {
 
 
 
+
+
+/* === Google 急上昇ワードメニューモーダル === */
+#ytc-trends-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483008;
+  background: rgba(0, 0, 0, 0.64);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  font-family: 'Segoe UI', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', system-ui, sans-serif;
+}
+
+.ytc-trends-dialog {
+  width: min(94vw, 860px);
+  max-height: 86vh;
+  background: #171a21;
+  color: #f3f4f6;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 18px;
+  box-shadow: 0 28px 64px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+html:not([dark]) .ytc-trends-dialog {
+  background: #ffffff;
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+.ytc-trends-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+}
+
+.ytc-trends-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ytc-trends-title-icon {
+  display: inline-flex;
+  color: #818cf8;
+}
+
+.ytc-trends-header h2 {
+  margin: 0;
+  font-size: 1.8rem;
+  font-weight: 700;
+}
+
+.ytc-trends-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ytc-trends-icon-btn {
+  width: 34px;
+  height: 34px;
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font-size: 1.5rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ytc-trends-icon-btn:hover:not(:disabled) {
+  background: rgba(128, 128, 128, 0.18);
+}
+
+.ytc-trends-range-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.16);
+  flex-wrap: wrap;
+}
+
+.ytc-trends-range-label {
+  font-size: 1.25rem;
+  opacity: 0.72;
+  margin-right: 4px;
+}
+
+.ytc-trends-range-btn {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  background: transparent;
+  color: inherit;
+  font-size: 1.25rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ytc-trends-range-btn.is-active {
+  background: #4f46e5;
+  border-color: #4f46e5;
+  color: #ffffff;
+}
+
+.ytc-trends-cat-bar {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.ytc-trends-cat-btn {
+  padding: 5px 12px;
+  font-size: 1.2rem;
+}
+
+.ytc-trends-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ytc-trends-status {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 1.35rem;
+  opacity: 0.8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.ytc-trends-status.is-error {
+  color: #f87171;
+  opacity: 1;
+}
+
+.ytc-trends-retry-btn {
+  padding: 7px 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  background: transparent;
+  color: inherit;
+  font-size: 1.3rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ytc-trend-card {
+  border: 1px solid rgba(128, 128, 128, 0.24);
+  background: rgba(128, 128, 128, 0.07);
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ytc-trend-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ytc-trend-rank {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: rgba(99, 102, 241, 0.22);
+  color: #a5b4fc;
+  font-size: 1.3rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+html:not([dark]) .ytc-trend-rank {
+  background: rgba(79, 70, 229, 0.14);
+  color: #4338ca;
+}
+
+.ytc-trend-pic {
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: rgba(128, 128, 128, 0.2);
+}
+
+.ytc-trend-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.ytc-trend-word {
+  font-size: 1.55rem;
+  font-weight: 700;
+  margin-bottom: 3px;
+}
+
+.ytc-trend-meta {
+  font-size: 1.2rem;
+  opacity: 0.72;
+}
+
+.ytc-trend-links {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ytc-trend-action-link {
+  padding: 6px 11px;
+  border-radius: 9px;
+  background: #4f46e5;
+  color: #ffffff;
+  text-decoration: none;
+  font-size: 1.2rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ytc-trend-action-link.is-secondary {
+  background: rgba(128, 128, 128, 0.2);
+  color: inherit;
+}
+
+.ytc-trend-news-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 8px;
+}
+
+.ytc-trend-news-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 8px;
+  border-radius: 10px;
+  text-decoration: none;
+  color: inherit;
+  background: rgba(128, 128, 128, 0.08);
+  border: 1px solid rgba(128, 128, 128, 0.16);
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.ytc-trend-news-item:hover {
+  background: rgba(128, 128, 128, 0.16);
+  border-color: rgba(128, 128, 128, 0.36);
+}
+
+.ytc-trend-news-thumb {
+  width: 58px;
+  height: 44px;
+  border-radius: 7px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: rgba(128, 128, 128, 0.2);
+}
+
+.ytc-trend-news-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ytc-trend-news-title {
+  font-size: 1.18rem;
+  font-weight: 600;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ytc-trend-news-source {
+  font-size: 1.05rem;
+  opacity: 0.68;
+}
+
+
+/* === Google 急上昇ワード 2ペイン（左一覧／右ニュース詳細）レイアウト上書き === */
+.ytc-trends-dialog {
+  width: min(95vw, 1080px);
+  height: min(88vh, 780px);
+  max-height: 88vh;
+}
+
+.ytc-trends-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+}
+
+.ytc-trends-master {
+  overflow-y: auto;
+  border-right: 1px solid rgba(128, 128, 128, 0.2);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ytc-trends-master-item {
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  border-radius: 12px;
+  padding: 9px 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.ytc-trends-master-item:hover {
+  background: rgba(128, 128, 128, 0.12);
+}
+
+.ytc-trends-master-item.is-active {
+  background: rgba(99, 102, 241, 0.18);
+  border-color: rgba(129, 140, 248, 0.55);
+}
+
+.ytc-trends-master-pic {
+  width: 44px;
+  height: 44px;
+  border-radius: 9px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: rgba(128, 128, 128, 0.2);
+}
+
+.ytc-trends-master-texts {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ytc-trends-master-word {
+  font-size: 1.38rem;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ytc-trends-master-meta {
+  font-size: 1.12rem;
+  opacity: 0.7;
+}
+
+.ytc-trends-detail {
+  overflow-y: auto;
+  padding: 18px 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ytc-trends-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+  border-radius: 16px;
+  background: rgba(128, 128, 128, 0.08);
+  border: 1px solid rgba(128, 128, 128, 0.2);
+}
+
+.ytc-trends-hero-pic {
+  width: 112px;
+  height: 112px;
+  border-radius: 14px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: rgba(128, 128, 128, 0.2);
+}
+
+.ytc-trends-hero-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ytc-trends-hero-kicker {
+  font-size: 1.2rem;
+  font-weight: 600;
+  color: #a5b4fc;
+}
+
+html:not([dark]) .ytc-trends-hero-kicker {
+  color: #4338ca;
+}
+
+.ytc-trends-hero-word {
+  margin: 0;
+  font-size: 2.2rem;
+  font-weight: 800;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+.ytc-trends-news-heading {
+  margin: 2px 0 0;
+  font-size: 1.4rem;
+  font-weight: 700;
+  opacity: 0.85;
+}
+
+.ytc-trends-empty-news {
+  margin: 0;
+  font-size: 1.3rem;
+  opacity: 0.7;
+}
+
+.ytc-trends-news-detail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ytc-trends-news-detail-card {
+  display: flex;
+  gap: 16px;
+  padding: 12px;
+  border-radius: 14px;
+  text-decoration: none;
+  color: inherit;
+  background: rgba(128, 128, 128, 0.08);
+  border: 1px solid rgba(128, 128, 128, 0.18);
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+}
+
+.ytc-trends-news-detail-card:hover {
+  background: rgba(128, 128, 128, 0.15);
+  border-color: rgba(129, 140, 248, 0.55);
+  transform: translateY(-1px);
+}
+
+.ytc-trends-news-detail-thumb-wrap {
+  width: 152px;
+  height: 102px;
+  border-radius: 10px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: rgba(128, 128, 128, 0.2);
+}
+
+.ytc-trends-news-detail-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ytc-trends-news-detail-body {
+  min-width: 0;
+  max-width: 74ch;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  justify-content: center;
+}
+
+.ytc-trends-news-badge {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.2);
+  color: #c7d2fe;
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+html:not([dark]) .ytc-trends-news-badge {
+  background: rgba(79, 70, 229, 0.12);
+  color: #4338ca;
+}
+
+.ytc-trends-news-detail-title {
+  font-size: 1.48rem;
+  font-weight: 700;
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+
+.ytc-trends-news-detail-snippet {
+  margin: 0;
+  font-size: 1.25rem;
+  line-height: 1.5;
+  opacity: 0.8;
+}
+
+.ytc-trends-news-detail-footer {
+  font-size: 1.15rem;
+  opacity: 0.68;
+}
+
+@media (max-width: 760px) {
+  .ytc-trends-split {
+    grid-template-columns: 1fr;
+    grid-template-rows: 220px minmax(0, 1fr);
+  }
+  .ytc-trends-master {
+    border-right: none;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+  }
+  .ytc-trends-news-detail-card {
+    flex-direction: column;
+  }
+  .ytc-trends-news-detail-thumb-wrap {
+    width: 100%;
+    height: 150px;
+  }
+}

@@ -13,6 +13,16 @@ import {
   fetchSubscriptionRecentVideos,
   SubscriptionVideoItem,
 } from './subscriptionsFetcher';
+import {
+  isTrendingMusicHomeRefreshing,
+  refreshTrendingMusicHomeView,
+  renderTrendingMusicHomeView,
+} from './trendingMusicHomeView';
+import {
+  isTrendingRankingRefreshing,
+  refreshTrendingRankingHomeView,
+  renderTrendingRankingHomeView,
+} from './trendingRankingHomeView';
 
 const WEEKLY_VIEW_ID = 'ytc-sub-weekly-view';
 const INITIAL_VISIBLE_DATES = 2;
@@ -533,6 +543,16 @@ async function loadAndRender(settings: ExtensionSettings, force = false): Promis
  * 登録チャンネル過去7日間ビューが現在更新中かどうかを返す
  */
 export function isSubscriptionWeeklyRefreshing(): boolean {
+  const activeId = latestSettings?.feedFilter.activeSmartFolderId;
+  if (activeId && latestSettings) {
+    const sf = getEffectiveSmartFolders(latestSettings).find((f) => f.id === activeId);
+    if (sf?.ruleType === 'trendingMusicPlaylist') {
+      return isTrendingMusicHomeRefreshing();
+    }
+    if (sf?.ruleType === 'trendingScrape' || sf?.ruleType === 'trendingApi') {
+      return isTrendingRankingRefreshing();
+    }
+  }
   return loading;
 }
 
@@ -540,7 +560,21 @@ export function isSubscriptionWeeklyRefreshing(): boolean {
  * 登録チャンネル過去7日間ビューを最新データで再取得する
  */
 export function refreshSubscriptionWeeklyView(): void {
-  if (!latestSettings || loading) return;
+  if (!latestSettings) return;
+  const activeSf = latestSettings.feedFilter.activeSmartFolderId
+    ? getEffectiveSmartFolders(latestSettings).find(
+        (f) => f.id === latestSettings?.feedFilter.activeSmartFolderId && f.enabled,
+      ) ?? null
+    : null;
+  if (activeSf?.ruleType === 'trendingMusicPlaylist') {
+    refreshTrendingMusicHomeView();
+    return;
+  }
+  if (activeSf?.ruleType === 'trendingScrape' || activeSf?.ruleType === 'trendingApi') {
+    refreshTrendingRankingHomeView();
+    return;
+  }
+  if (loading) return;
   resumeProgressLoaded = false;
   ensureResumeProgressLoaded(latestSettings);
   dispatchTerminatePreview();
@@ -626,6 +660,29 @@ export function applySubscriptionWeeklyView(
   if (filterKey !== lastFilterKey) {
     lastFilterKey = filterKey;
     visibleDateCount = INITIAL_VISIBLE_DATES;
+  }
+
+  // 「急上昇ミュージック」スマートフォルダ選択時は専用ビューへ分岐
+  if (activeSmartFolder.ruleType === 'trendingMusicPlaylist') {
+    disconnectLoadMoreObserver();
+    if (lastRenderKey !== `trending:${filterKey}` || container.childElementCount === 0) {
+      lastRenderKey = `trending:${filterKey}`;
+      renderTrendingMusicHomeView(container, settings, activeSmartFolder);
+    }
+    return;
+  }
+
+  // 「急上昇ランキング（スクレイピング / YouTube Data API）」スマートフォルダ選択時は専用ビューへ分岐
+  if (
+    activeSmartFolder.ruleType === 'trendingScrape' ||
+    activeSmartFolder.ruleType === 'trendingApi'
+  ) {
+    disconnectLoadMoreObserver();
+    if (lastRenderKey !== `trendingRank:${filterKey}` || container.childElementCount === 0) {
+      lastRenderKey = `trendingRank:${filterKey}`;
+      renderTrendingRankingHomeView(container, settings, activeSmartFolder);
+    }
+    return;
   }
 
   const renderKey = JSON.stringify({

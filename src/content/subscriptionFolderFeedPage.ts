@@ -1,6 +1,11 @@
 import { PRESET_CHANNEL_NAMES } from '../shared/presetFolderChannels';
 import { ExtensionSettings, SubscriptionFolder } from '../shared/types';
 import { applyDummyThumbnails } from './dummyThumbnails';
+import {
+  CUSTOM_VIEW_RESTORE_EVENT,
+  CustomViewHistoryState,
+  pushCustomViewHistory,
+} from './customViewHistory';
 import { closePlaylistDeck } from './playlistDeck';
 import { closeSettingsModal } from './settingsModal';
 import {
@@ -776,11 +781,18 @@ export function getActiveSubscriptionFolderFeedView(): FolderFeedView | null {
 /**
  * フォルダ別ホーム風動画一覧ページを開く
  */
-export function openSubscriptionFolderFeedPage(view: FolderFeedView): void {
+export function openSubscriptionFolderFeedPage(
+  view: FolderFeedView,
+  options?: { fromHistory?: boolean },
+): void {
   dispatchTerminatePreview();
   closePlaylistDeck();
   closeSubscriptionFoldersPage();
   closeSettingsModal();
+
+  if (!options?.fromHistory) {
+    pushCustomViewHistory({ type: 'sub-folder-feed', view });
+  }
 
   currentView = view;
   pageOpen = true;
@@ -843,6 +855,14 @@ export function applySubscriptionFolderFeedPage(
         openSubscriptionFolderFeedPage(detail);
       } else {
         openSubscriptionFolderFeedPage({ kind: 'all' });
+      }
+    });
+    window.addEventListener(CUSTOM_VIEW_RESTORE_EVENT, (e) => {
+      const detail = (e as CustomEvent<CustomViewHistoryState | null>).detail;
+      if (detail?.type === 'sub-folder-feed') {
+        openSubscriptionFolderFeedPage(detail.view, { fromHistory: true });
+      } else if (detail === null) {
+        closeSubscriptionFolderFeedPage();
       }
     });
   }

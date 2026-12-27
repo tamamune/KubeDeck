@@ -1,3 +1,4 @@
+import { mergeTaLedger, mergeTaSettings } from '../shared/taTypes';
 import {
   DRIVE_SYNC_FILE_NAME,
   DRIVE_SYNC_SCHEMA_VERSION,
@@ -108,6 +109,11 @@ export async function downloadSettingsFile(
     app: 'KubeDeck',
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
     settings: mergeSettings(raw.settings),
+    ...(raw.watchStats ? { watchStats: raw.watchStats } : {}),
+    ...(raw.resumeWatchList ? { resumeWatchList: raw.resumeWatchList } : {}),
+    ...(raw.resumeCompletedVideoIds ? { resumeCompletedVideoIds: raw.resumeCompletedVideoIds } : {}),
+    ...(raw.taSet ? { taSet: mergeTaSettings(raw.taSet) } : {}),
+    ...(raw.taLed ? { taLed: mergeTaLedger(raw.taLed) } : {}),
   };
 }
 

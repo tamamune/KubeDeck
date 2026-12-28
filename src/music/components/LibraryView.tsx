@@ -10,6 +10,7 @@ interface LibraryViewProps {
   handoff: MobileHandoffData | null;
   handoffLoading: boolean;
   handoffError: string | null;
+  lastResumePushAt?: number | null;
   onRefreshHandoff: () => void;
   onPlayPlaylist: (tracks: MusicTrack[], startIndex?: number) => void;
   onToggleFavorite: (track: MusicTrack) => void;
@@ -25,6 +26,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   handoff,
   handoffLoading,
   handoffError,
+  lastResumePushAt,
   onRefreshHandoff,
   onPlayPlaylist,
   onToggleFavorite,
@@ -96,6 +98,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         loading={handoffLoading}
         error={handoffError}
         handoff={handoff}
+        lastPushedAt={lastResumePushAt}
         onRefresh={onRefreshHandoff}
         onPlayTracks={onPlayPlaylist}
       />

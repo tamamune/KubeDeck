@@ -20,6 +20,8 @@ import {
   mergeWatchStatsSafely,
   patchDriveSyncState,
   restoreLocalSecretsAfterSync,
+  RESUME_COMPLETED_IDS_KEY,
+  RESUME_WATCH_LIST_KEY,
   saveResumeCompletedVideoIds,
   saveResumeWatchList,
   saveSettings,
@@ -112,6 +114,12 @@ function isUnauthorizedError(err: unknown): boolean {
 
 /** ローカル設定変更時の自動アップロード待機時間（ms） */
 const AUTO_PUSH_DEBOUNCE_MS = 3000;
+/** 再生位置（15秒定期フラッシュ）やキュー変更用の長めデバウンス（連続API送信を抑制） */
+const AUTO_PUSH_HANDOFF_DEBOUNCE_MS = 20_000;
+/** 定期自動 Pull アラーム名 */
+export const DRIVE_AUTO_PULL_ALARM_NAME = 'kubedeck_drive_auto_pull';
+/** 定期自動 Pull 間隔（分） */
+const AUTO_PULL_PERIOD_MINUTES = 45;
 
 /** リモート反映中フラグ（storage.onChanged の無限ループ防止） */
 let isApplyingRemote = false;
@@ -121,6 +129,9 @@ let isSyncing = false;
 
 /** 自動アップロード用デバウンスタイマー */
 let autoPushTimer: ReturnType<typeof setTimeout> | null = null;
+let autoPushScheduledAt = 0;
+let lastRemoteCheckAt = 0;
+let lastSeenModifiedTime: string | null = null;
 
 /** 初期化済みフラグ */
 let initialized = false;
@@ -204,6 +215,7 @@ export async function updateSyncConfig(
   if (!updated.enabled && autoPushTimer) {
     clearTimeout(autoPushTimer);
     autoPushTimer = null;
+    autoPushScheduledAt = 0;
   }
 
   return {
@@ -671,7 +683,10 @@ export async function signOutDrive(): Promise<SyncMessageResponse> {
   if (autoPushTimer) {
     clearTimeout(autoPushTimer);
     autoPushTimer = null;
+    autoPushScheduledAt = 0;
   }
+  lastRemoteCheckAt = 0;
+  lastSeenModifiedTime = null;
 
   const current = await loadDriveSyncState();
   await clearCachedAccessToken(undefined, { clearAll: true });
@@ -694,14 +709,29 @@ export async function signOutDrive(): Promise<SyncMessageResponse> {
 }
 
 /**
- * ローカル設定変更時のデバウンス自動アップロードを予約する
+ * ローカル変更時のデバウンス自動アップロードを予約する
+ * - 設定変更は短いデバウンス（3秒）で即時反映する
+ * - 再生位置・キュー変更は長めのデバウンス（20秒）で定期フラッシュ時の連続送信を抑制する
  */
-function scheduleAutoPush(): void {
+function scheduleAutoPush(delayMs = AUTO_PUSH_DEBOUNCE_MS): void {
+  const targetAt = Date.now() + delayMs;
+  // 短いデバウンス（設定変更）が既に予約済みなら、長いデバウンスで遅らせない
+  if (
+    autoPushTimer &&
+    delayMs > AUTO_PUSH_DEBOUNCE_MS &&
+    autoPushScheduledAt > 0 &&
+    autoPushScheduledAt < targetAt
+  ) {
+    return;
+  }
+
   if (autoPushTimer) {
     clearTimeout(autoPushTimer);
   }
+  autoPushScheduledAt = targetAt;
   autoPushTimer = setTimeout(() => {
     autoPushTimer = null;
+    autoPushScheduledAt = 0;
     void (async () => {
       const state = await loadDriveSyncState();
       if (!state.enabled || !state.autoSync || !hasAnyOAuthConfig(state)) {
@@ -713,7 +743,70 @@ function scheduleAutoPush(): void {
       }
       await pushToDrive(false);
     })();
-  }, AUTO_PUSH_DEBOUNCE_MS);
+  }, delayMs);
+}
+
+/**
+ * クールダウン制御と modifiedTime 軽量チェック付きでリモート更新を確認し、
+ * 変化があった場合のみ syncNow(false) で本体をダウンロード・同期する
+ */
+export async function checkAndSyncIfStale(
+  minIntervalMs = 5 * 60 * 1000,
+): Promise<{ checked: boolean; synced: boolean }> {
+  if (isSyncing) {
+    return { checked: false, synced: false };
+  }
+  if (Date.now() - lastRemoteCheckAt < minIntervalMs) {
+    return { checked: false, synced: false };
+  }
+
+  const state = await loadDriveSyncState();
+  if (
+    !state.enabled ||
+    !state.autoSync ||
+    !hasAnyOAuthConfig(state) ||
+    state.status === 'conflict'
+  ) {
+    return { checked: false, synced: false };
+  }
+
+  lastRemoteCheckAt = Date.now();
+  try {
+    // まずメタデータ（modifiedTime）のみ取得し、変化があるときだけ JSON 本体をダウンロードする
+    const file = await withValidToken(
+      state.customClientId,
+      state.customClientSecret,
+      false,
+      (token) => findSettingsFile(token),
+      isUnauthorizedError,
+    );
+    if (!file) {
+      return { checked: true, synced: false };
+    }
+
+    if (file.modifiedTime) {
+      if (file.modifiedTime === lastSeenModifiedTime) {
+        return { checked: true, synced: false };
+      }
+      const modifiedMs = Date.parse(file.modifiedTime);
+      if (
+        Number.isFinite(modifiedMs) &&
+        state.remoteUpdatedAt !== null &&
+        modifiedMs <= state.remoteUpdatedAt + 1000
+      ) {
+        lastSeenModifiedTime = file.modifiedTime;
+        return { checked: true, synced: false };
+      }
+    }
+
+    await syncNow(false);
+    lastSeenModifiedTime = file.modifiedTime ?? null;
+    lastRemoteCheckAt = Date.now();
+    return { checked: true, synced: true };
+  } catch {
+    // 非インタラクティブ確認失敗時は status / lastError を汚さず次回チェックへ委ねる
+    return { checked: true, synced: false };
+  }
 }
 
 /**
@@ -723,15 +816,46 @@ export function initializeDriveSync(): void {
   if (initialized) return;
   initialized = true;
 
-  // ローカル設定変更を検知して自動同期を予約する
+  // 定期自動 Pull アラームを登録（45分間隔）
+  try {
+    chrome.alarms?.get(DRIVE_AUTO_PULL_ALARM_NAME, (existing) => {
+      if (existing) return;
+      chrome.alarms?.create(DRIVE_AUTO_PULL_ALARM_NAME, {
+        delayInMinutes: AUTO_PULL_PERIOD_MINUTES,
+        periodInMinutes: AUTO_PULL_PERIOD_MINUTES,
+      });
+    });
+  } catch {
+    // alarms API 非対応時は無視
+  }
+
+  // ローカル設定・視聴中リスト・引き継ぎキュー変更を検知して自動同期を予約する
   chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName !== 'local' || !changes[SETTINGS_STORAGE_KEY]) return;
+    if (areaName !== 'local') return;
     if (isApplyingRemote) return;
-    scheduleAutoPush();
+
+    const hasSettingsChange = Boolean(changes[SETTINGS_STORAGE_KEY]);
+    const hasHandoffChange = Boolean(
+      changes[RESUME_WATCH_LIST_KEY] ||
+        changes[RESUME_COMPLETED_IDS_KEY] ||
+        changes[ACTIVE_DIGEST_QUEUE_KEY],
+    );
+    if (!hasSettingsChange && !hasHandoffChange) return;
+
+    if (hasSettingsChange) {
+      scheduleAutoPush(AUTO_PUSH_DEBOUNCE_MS);
+    } else {
+      void patchDriveSyncState({ localUpdatedAt: Date.now() });
+      scheduleAutoPush(AUTO_PUSH_HANDOFF_DEBOUNCE_MS);
+    }
   });
 
-  // 有効期限5分前の先行更新アラームを処理する
+  // 有効期限5分前の先行更新アラーム・定期自動 Pull アラームを処理する
   chrome.alarms?.onAlarm.addListener((alarm) => {
+    if (alarm.name === DRIVE_AUTO_PULL_ALARM_NAME) {
+      void checkAndSyncIfStale(30 * 60 * 1000);
+      return;
+    }
     if (alarm.name !== TOKEN_REFRESH_ALARM_NAME) return;
     void (async () => {
       const state = await loadDriveSyncState();

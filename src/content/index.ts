@@ -247,12 +247,40 @@ function isOwnMutation(mutation: MutationRecord): boolean {
 }
 
 /**
+ * Background へ Drive 更新の軽量チェック（クールダウン付き自動 Pull）を依頼する
+ */
+function requestDriveStaleCheck(minIntervalMs: number): void {
+  try {
+    if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
+    chrome.runtime.sendMessage(
+      { type: 'KUBEDECK_SYNC_CHECK_STALE', minIntervalMs },
+      () => {
+        // 応答エラー・拡張機能再読み込み直後などは無視
+        void chrome.runtime.lastError;
+      },
+    );
+  } catch {
+    // 無視
+  }
+}
+
+/**
  * Content Script のエントリーポイント
  */
 async function bootstrap(): Promise<void> {
   activeSettings = await loadSettings();
   applyAll();
   initRydBadges();
+
+  if (location.pathname === '/watch') {
+    requestDriveStaleCheck(2 * 60 * 1000);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      requestDriveStaleCheck(5 * 60 * 1000);
+    }
+  });
 
   subscribeSettings((next) => {
     if (pendingSelfSaves > 0) {
@@ -301,6 +329,9 @@ async function bootstrap(): Promise<void> {
     resetLayoutNavigationState();
     onPlayerNavigateFinish();
     syncCustomViewWithHistory();
+    if (location.pathname === '/watch') {
+      requestDriveStaleCheck(2 * 60 * 1000);
+    }
     scheduleApply();
   });
 

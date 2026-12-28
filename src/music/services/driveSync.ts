@@ -236,3 +236,125 @@ export async function pullHandoffFromDrive(token: string): Promise<MobileHandoff
     updatedAt: typeof rawEnvelope.updatedAt === 'number' ? rawEnvelope.updatedAt : Date.now(),
   };
 }
+
+const MAX_RESUME_ENTRIES = 50;
+const MAX_RESUME_COMPLETED_IDS = 100;
+
+/**
+ * 完了トゥームストーン辞書と途中再生リストを PC 側の mergeResumeWatchDataSafely と互換マージする
+ */
+function mergeResumeDataCompat(
+  remoteList: ResumeWatchEntry[],
+  remoteCompleted: Record<string, number>,
+  localEntries: ResumeWatchEntry[],
+  localCompleted: Record<string, number>,
+): { list: ResumeWatchEntry[]; completedIds: Record<string, number> } {
+  const mergedCompletedRaw: Record<string, number> = { ...remoteCompleted };
+  for (const [vid, ts] of Object.entries(localCompleted)) {
+    if (!vid || typeof ts !== 'number' || !Number.isFinite(ts)) continue;
+    const prev = mergedCompletedRaw[vid] ?? 0;
+    if (ts > prev) mergedCompletedRaw[vid] = ts;
+  }
+
+  const completedSorted = Object.entries(mergedCompletedRaw)
+    .filter(([vid, ts]) => Boolean(vid) && typeof ts === 'number' && Number.isFinite(ts))
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MAX_RESUME_COMPLETED_IDS);
+  const completedIds: Record<string, number> = {};
+  for (const [vid, ts] of completedSorted) {
+    completedIds[vid] = ts;
+  }
+
+  const byVideo = new Map<string, ResumeWatchEntry>();
+  for (const entry of [...remoteList, ...localEntries]) {
+    if (!entry?.videoId) continue;
+    const prev = byVideo.get(entry.videoId);
+    if (!prev || entry.updatedAt >= prev.updatedAt) {
+      byVideo.set(entry.videoId, { ...entry });
+    }
+  }
+
+  const list = Array.from(byVideo.values())
+    .filter((entry) => {
+      const doneAt = completedIds[entry.videoId];
+      return !(doneAt && doneAt > entry.updatedAt);
+    })
+    .sort((a, b) => {
+      const ap = a.pinned ? 1 : 0;
+      const bp = b.pinned ? 1 : 0;
+      if (ap !== bp) return bp - ap;
+      return b.updatedAt - a.updatedAt;
+    })
+    .slice(0, MAX_RESUME_ENTRIES);
+
+  return { list, completedIds };
+}
+
+/**
+ * モバイル側で再生した続き位置・完了履歴を Google Drive の kubedeck-settings.json へマージ保存する
+ * ※必ず最新ファイルを取得し、他フィールド（settings, watchStats, taSet, taLed, handoffQueue 等）をすべて保持する
+ */
+export async function pushResumeProgressToDrive(
+  token: string,
+  entries: ResumeWatchEntry[],
+  completedIds: Record<string, number>,
+): Promise<{
+  updatedAt: number;
+  fileId: string;
+  resumeWatchList: ResumeWatchEntry[];
+  resumeCompletedVideoIds: Record<string, number>;
+} | null> {
+  const existingMeta = await findKubeDeckSettingsFile(token);
+  if (!existingMeta) return null;
+
+  const rawEnvelope = await downloadRawEnvelope(token, existingMeta.id);
+  const remoteList = Array.isArray(rawEnvelope.resumeWatchList)
+    ? (rawEnvelope.resumeWatchList as ResumeWatchEntry[]).filter(
+        (e) => e && typeof e.videoId === 'string' && e.videoId.trim().length > 0,
+      )
+    : [];
+  const remoteCompleted =
+    rawEnvelope.resumeCompletedVideoIds &&
+    typeof rawEnvelope.resumeCompletedVideoIds === 'object' &&
+    !Array.isArray(rawEnvelope.resumeCompletedVideoIds)
+      ? (rawEnvelope.resumeCompletedVideoIds as Record<string, number>)
+      : {};
+
+  const merged = mergeResumeDataCompat(remoteList, remoteCompleted, entries, completedIds);
+  const updatedAt = Date.now();
+  const mergedEnvelope: Record<string, unknown> = {
+    ...rawEnvelope,
+    schemaVersion:
+      typeof rawEnvelope.schemaVersion === 'number'
+        ? rawEnvelope.schemaVersion
+        : DRIVE_SYNC_SCHEMA_VERSION,
+    app: 'KubeDeck',
+    updatedAt,
+    resumeWatchList: merged.list,
+    resumeCompletedVideoIds: merged.completedIds,
+  };
+
+  const res = await fetch(
+    `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(existingMeta.id)}?uploadType=media&fields=id,name,modifiedTime`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+      },
+      body: JSON.stringify(mergedEnvelope, null, 2),
+    },
+  );
+
+  if (!res.ok) {
+    throw await createDriveError(res, 'Google Drive への続き位置更新');
+  }
+
+  const updated = (await res.json()) as { id: string };
+  return {
+    updatedAt,
+    fileId: updated.id,
+    resumeWatchList: merged.list,
+    resumeCompletedVideoIds: merged.completedIds,
+  };
+}

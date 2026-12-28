@@ -8,6 +8,7 @@ interface HandoffSectionProps {
   loading: boolean;
   error: string | null;
   handoff: MobileHandoffData | null;
+  lastPushedAt?: number | null;
   onRefresh: () => void;
   onPlayTracks: (tracks: MusicTrack[], startIndex?: number) => void;
 }
@@ -29,6 +30,7 @@ export const HandoffSection: React.FC<HandoffSectionProps> = ({
   loading,
   error,
   handoff,
+  lastPushedAt,
   onRefresh,
   onPlayTracks,
 }) => {
@@ -67,6 +69,10 @@ export const HandoffSection: React.FC<HandoffSectionProps> = ({
       ) : (
         <>
           {error && <p className="kd-muted-text" style={{ color: '#f87171' }}>{error}</p>}
+          <p className="kd-muted-text">
+            30秒以上再生した後に一時停止・曲切替・画面非表示を行うと、PC 側へ続き位置が自動送信されます。
+            {lastPushedAt ? `（最終送信: ${new Date(lastPushedAt).toLocaleTimeString('ja-JP')}）` : ''}
+          </p>
 
           <div className="kd-handoff-group">
             <h3 className="kd-handoff-subhead">途中から再生 ({resumeList.length})</h3>

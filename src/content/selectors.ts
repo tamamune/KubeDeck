@@ -104,8 +104,8 @@ export const YT_SELECTORS = {
     label: '検索ボックス',
     scope: 'any',
     selectors: [
-      'ytd-searchbox input#search',
       'yt-searchbox input.yt-searchbox-input',
+      'ytd-searchbox input#search',
       'input[name="search_query"]',
     ],
   },

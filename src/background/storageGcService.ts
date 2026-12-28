@@ -23,7 +23,12 @@ export const STORAGE_LOCAL_QUOTA_BYTES = 10 * 1024 * 1024;
 const GC_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LIVE_REMINDERS_KEY = 'ytc_live_reminders';
-const TREND_CACHE_PREFIXES = ['tf-trdc-', 'tf-ta-cache-'] as const;
+const TREND_CACHE_PREFIXES = [
+  'tf-trd-all-v3-',
+  'tf-trd-all-',
+  'tf-trdc-',
+  'tf-ta-cache-',
+] as const;
 const VALID_RETENTIONS = new Set<number>(STORAGE_GC_RETENTION_OPTIONS);
 
 /** GC 実行結果 */
@@ -66,6 +71,7 @@ const KEY_LABELS: Record<string, string> = {
 
 function getKeyLabel(key: string): string {
   if (KEY_LABELS[key]) return KEY_LABELS[key];
+  if (key.startsWith('tf-trd-all-')) return '急上昇ランキング全カテゴリ日次キャッシュ';
   if (key.startsWith('tf-trdc-')) return '急上昇ランキング日次キャッシュ';
   if (key.startsWith('tf-ta-cache-')) return '急上昇ミュージック日次キャッシュ';
   if (key.includes('oauth') || key.includes('token')) return '認証キャッシュ（秘匿）';
@@ -176,8 +182,9 @@ export async function runStorageGc(
     }
   }
 
-  // 2. 期限切れトレンド一時キャッシュ（無制限時も60日超のみ整理）
-  const trendCutoffMs = cutoffMs !== null ? Math.min(cutoffMs, now - 14 * DAY_MS) : now - 60 * DAY_MS;
+  // 2. 期限切れトレンド一時キャッシュ（通常は最大7日保持、無制限設定時も14日超を整理）
+  const dailyRetentionDays = retentionDays > 0 ? Math.min(retentionDays, 7) : 14;
+  const trendCutoffMs = now - dailyRetentionDays * DAY_MS;
   let removedTrendKeys = 0;
   for (const key of Object.keys(all)) {
     if (!TREND_CACHE_PREFIXES.some((prefix) => key.startsWith(prefix))) continue;

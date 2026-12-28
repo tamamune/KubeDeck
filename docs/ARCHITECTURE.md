@@ -136,6 +136,7 @@
 - `src/music/services/youtubeApi.ts`：YouTube Data API v3 再生リスト・楽曲一覧取得サービス
 - `src/music/services/driveSync.ts`：KubeDeck 本体と共通の `appDataFolder/kubedeck-settings.json` への統合同期サービス
 - `src/music/hooks/useMusicSettings.ts`：プレイヤー設定の永続化・お気に入り管理・Drive 自動同期フック
+- `src/music/hooks/useMobileResumeSync.ts`：モバイル側アプリ内プレイヤーの再生位置・完了履歴を Google Drive 経由で PC 側へ逆同期するフック
 - `src/music/hooks/useMusicQueue.ts`：再生キュー管理フック（追加・削除・並び替え・シャッフル・リピート）
 - `src/music/hooks/useYouTubePlayer.ts`：YouTube IFrame Player API・MediaSession 連携フック
 - `src/music/components/CdDiscView.tsx`：回転 CD ディスク表示・スワイプ曲切り替え・動画シームレス切替ビュー

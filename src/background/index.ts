@@ -8,6 +8,7 @@ import {
   testAiConnection,
 } from './aiSuggestService';
 import {
+  checkAndSyncIfStale,
   getSyncStatusSnapshot,
   initializeDriveSync,
   pullFromDrive,
@@ -642,6 +643,19 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
           error: err instanceof Error ? err.message : 'ストレージクリーンアップに失敗しました。',
         });
       });
+    return true;
+  }
+
+  // クールダウン・modifiedTime 軽量チェック付き自動 Pull
+  if (type === 'KUBEDECK_SYNC_CHECK_STALE') {
+    const req = message as { minIntervalMs?: number };
+    const minIntervalMs =
+      typeof req.minIntervalMs === 'number' && Number.isFinite(req.minIntervalMs)
+        ? Math.max(10_000, req.minIntervalMs)
+        : 5 * 60 * 1000;
+    void checkAndSyncIfStale(minIntervalMs)
+      .then((res) => sendResponse({ ok: true, ...res }))
+      .catch(() => sendResponse({ ok: false, checked: false, synced: false }));
     return true;
   }
 

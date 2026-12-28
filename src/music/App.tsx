@@ -14,6 +14,7 @@ import { PlayerView } from './components/PlayerView';
 import { PlaylistsView } from './components/PlaylistsView';
 import { QueueView } from './components/QueueView';
 import { SettingsView } from './components/SettingsView';
+import { useMobileResumeSync } from './hooks/useMobileResumeSync';
 import { useMusicQueue } from './hooks/useMusicQueue';
 import { useMusicSettings } from './hooks/useMusicSettings';
 import { useYouTubePlayer } from './hooks/useYouTubePlayer';
@@ -115,6 +116,18 @@ export const App: React.FC = () => {
     onPrevTrack: prevTrack,
     onNextTrack: () => {
       void nextTrack(true);
+    },
+  });
+
+  // モバイル側で再生した続き位置を Google Drive 経由で PC 側へ逆同期
+  const { lastResumePushAt } = useMobileResumeSync({
+    isAuthenticated,
+    currentTrack,
+    isPlaying: player.isPlaying,
+    currentTime: player.currentTime,
+    duration: player.duration,
+    onSynced: (resumeWatchList, updatedAt) => {
+      setHandoff((prev) => (prev ? { ...prev, resumeWatchList, updatedAt } : prev));
     },
   });
 
@@ -247,6 +260,7 @@ export const App: React.FC = () => {
             handoff={handoff}
             handoffLoading={handoffLoading}
             handoffError={handoffError}
+            lastResumePushAt={lastResumePushAt}
             onRefreshHandoff={() => void refreshHandoff()}
             onPlayPlaylist={(tracks, startIndex) => handlePlayPlaylist(tracks, startIndex, false)}
             onToggleFavorite={toggleFavorite}

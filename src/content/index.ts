@@ -76,9 +76,92 @@ function updateSettings(patch: Partial<ExtensionSettings>): void {
 }
 
 /**
+ * 色文字列（rgb/rgba/#hex）の輝度からダーク背景かどうかを判定する（透明時は null）
+ */
+function parseIsDarkColor(raw: string | null | undefined): boolean | null {
+  if (!raw) return null;
+  const s = raw.trim().toLowerCase();
+  if (!s || s === 'transparent') return null;
+
+  const rgbMatch = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/.exec(s);
+  if (rgbMatch) {
+    const alpha = rgbMatch[4] !== undefined ? Number(rgbMatch[4]) : 1;
+    if (!Number.isFinite(alpha) || alpha <= 0.05) return null;
+    const r = Number(rgbMatch[1]);
+    const g = Number(rgbMatch[2]);
+    const b = Number(rgbMatch[3]);
+    return 0.299 * r + 0.587 * g + 0.114 * b < 128;
+  }
+
+  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(s);
+  if (hexMatch) {
+    const h = hexMatch[1];
+    const full = h.length === 3 ? `${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}` : h;
+    const r = parseInt(full.slice(0, 2), 16);
+    const g = parseInt(full.slice(2, 4), 16);
+    const b = parseInt(full.slice(4, 6), 16);
+    return 0.299 * r + 0.587 * g + 0.114 * b < 128;
+  }
+
+  return null;
+}
+
+/**
+ * モバイル版 YouTube（m.youtube.com）でダークテーマを判定し、html[dark] と data-ytc-yt-theme を同期する
+ */
+function syncMobileDarkTheme(): void {
+  if (location.hostname !== 'm.youtube.com') return;
+
+  let isDark: boolean | null = null;
+  const candidates = [
+    document.querySelector('ytm-app'),
+    document.body,
+    document.documentElement,
+  ];
+  for (const el of candidates) {
+    if (!el) continue;
+    try {
+      const judged = parseIsDarkColor(getComputedStyle(el).backgroundColor);
+      if (judged !== null) {
+        isDark = judged;
+        break;
+      }
+    } catch {
+      // 無視
+    }
+  }
+
+  if (isDark === null) {
+    const metaTheme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    isDark = parseIsDarkColor(metaTheme?.content);
+  }
+
+  if (isDark === null) {
+    try {
+      isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    } catch {
+      isDark = false;
+    }
+  }
+
+  const root = document.documentElement;
+  root.dataset.ytcYtTheme = isDark ? 'dark' : 'light';
+  if (isDark) {
+    if (!root.hasAttribute('dark')) {
+      root.setAttribute('dark', '');
+    }
+    root.dataset.ytcMobileDark = 'true';
+  } else if (root.dataset.ytcMobileDark === 'true') {
+    root.removeAttribute('dark');
+    delete root.dataset.ytcMobileDark;
+  }
+}
+
+/**
  * 現在の設定をYouTube画面に適用する
  */
 function applyAll(): void {
+  syncMobileDarkTheme();
   const subFoldersOpen = document.documentElement.dataset.ytcSubFoldersOpen === 'true';
   const subFolderFeedOpen = document.documentElement.dataset.ytcSubFolderFeedOpen === 'true';
 
@@ -271,6 +354,16 @@ async function bootstrap(): Promise<void> {
   activeSettings = await loadSettings();
   applyAll();
   initRydBadges();
+
+  if (location.hostname === 'm.youtube.com') {
+    try {
+      window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+        syncMobileDarkTheme();
+      });
+    } catch {
+      // 非対応環境は無視
+    }
+  }
 
   if (location.pathname === '/watch') {
     requestDriveStaleCheck(2 * 60 * 1000);

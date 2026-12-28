@@ -1732,5 +1732,98 @@ html:not([dark]) .ytc-rt-status {
   color: #dc2626;
 }
 
+/* Phase 3-1: ホバー自動再生プレビュー無効化 */
+html[data-ytc-disable-hover-preview="true"] ytd-video-preview,
+html[data-ytc-disable-hover-preview="true"] ytd-video-preview-loader,
+html[data-ytc-disable-hover-preview="true"] #video-preview {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+/* Phase 3-1: ワンクリック視聴済みマーク（グレーアウト） */
+[data-ytc-marked-watched="true"] {
+  opacity: 0.45;
+  filter: grayscale(0.55);
+  transition: opacity 0.15s ease, filter 0.15s ease;
+}
+
+[data-ytc-marked-watched="true"]:hover {
+  opacity: 0.9;
+  filter: none;
+}
+
+/* Phase 3-1: スポイラー（ネタバレ）ぼかし */
+[data-ytc-spoiler-blur="true"]:not([data-ytc-spoiler-revealed="true"]) ytd-thumbnail img,
+[data-ytc-spoiler-blur="true"]:not([data-ytc-spoiler-revealed="true"]) yt-thumbnail-view-model img,
+[data-ytc-spoiler-blur="true"]:not([data-ytc-spoiler-revealed="true"]) #video-title,
+[data-ytc-spoiler-blur="true"]:not([data-ytc-spoiler-revealed="true"]) .yt-lockup-metadata-view-model__title {
+  filter: blur(12px);
+}
+
+.ytc-spoiler-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  border: none;
+  background: rgba(15, 15, 15, 0.72);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: pre-line;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 8px;
+}
+
+/* Phase 3-1: フィードカード上の小型アクションバー（ホバー時表示） */
+.ytc-feed-card-actions {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 7;
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+ytd-rich-item-renderer:hover .ytc-feed-card-actions,
+ytd-video-renderer:hover .ytc-feed-card-actions,
+ytd-grid-video-renderer:hover .ytc-feed-card-actions,
+yt-lockup-view-model:hover .ytc-feed-card-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.ytc-feed-card-act-btn {
+  appearance: none;
+  border: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: rgba(15, 15, 15, 0.82);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ytc-feed-card-act-btn:hover {
+  background: rgba(40, 40, 40, 0.96);
+}
+
+.ytc-feed-card-act-btn.is-active {
+  background: #22c55e;
+  color: #0f0f0f;
+}
+
 
 

@@ -1,6 +1,7 @@
 import { loadResumeWatchList } from '../shared/storage';
 import { ExtensionSettings, SmartFolderDefinition } from '../shared/types';
 import { applyDummyThumbnails } from './dummyThumbnails';
+import { ensureSubscriptionsHubCss } from './lazyStyles';
 import {
   buildHomeSmartFolderContext,
   ensureWatchStatsCacheForHome,
@@ -611,6 +612,8 @@ export function applySubscriptionWeeklyView(
     }
     return;
   }
+
+  ensureSubscriptionsHubCss();
 
   if (activeSmartFolder.ruleType === 'topWatchedChannels') {
     ensureWatchStatsCacheForHome(() => {

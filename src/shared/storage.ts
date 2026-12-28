@@ -20,7 +20,9 @@ import {
   DEFAULT_PLAYER_SETTINGS,
   DEFAULT_RESUME_WATCH_SETTINGS,
   DEFAULT_GOOGLE_TRENDS_SETTINGS,
+  DEFAULT_KEYBOARD_SHORTCUTS,
   DEFAULT_SETTINGS,
+  DEFAULT_STORAGE_GC_SETTINGS,
   DEFAULT_SUBSCRIPTION_FOLDERS,
   DEFAULT_TAG_COLLECTION,
   DEFAULT_WATCH_STATS_STORE,
@@ -32,6 +34,7 @@ import {
   FloatCommentEndBehavior,
   FloatCommentPosition,
   HomeSortMode,
+  KeyboardShortcutsSettings,
   LiveFilterMode,
   MiniPlayerCorner,
   NextPartDetectorSettings,
@@ -40,16 +43,22 @@ import {
   RandomPlayFilter,
   ResumeWatchEntry,
   ResumeWatchSettings,
+  ShortcutActionId,
+  ShortcutBinding,
   SmartFolderDefinition,
   SmartFolderRuleType,
   SponsorBlockAction,
   SponsorBlockCategory,
+  STORAGE_GC_RETENTION_OPTIONS,
+  StorageGcRetentionDays,
+  StorageGcSettings,
   SubscriptionFilterMode,
   SubscriptionFolder,
   SubscriptionFolderSettings,
   TAG_COLLECTION_MAX_LIMITS,
   TagCollectionMaxLimit,
   TagCollectionSettings,
+  TemporaryMuteEntry,
   WatchStatsStore,
 } from './types';
 
@@ -357,7 +366,7 @@ const MAX_SEEN_VIDEO_IDS = 200;
 export function mergeCustomNotifications(raw: unknown): CustomNotificationSettings {
   if (!raw || typeof raw !== 'object') {
     return {
-      enabled: DEFAULT_CUSTOM_NOTIFICATIONS.enabled,
+      ...DEFAULT_CUSTOM_NOTIFICATIONS,
       channelKeys: [],
       keywords: [],
       seenVideoIds: [],
@@ -389,6 +398,28 @@ export function mergeCustomNotifications(raw: unknown): CustomNotificationSettin
     }
   }
 
+  const hhmmRe = /^\d{2}:\d{2}$/;
+  const quietHoursEnabled =
+    typeof obj.quietHoursEnabled === 'boolean'
+      ? obj.quietHoursEnabled
+      : DEFAULT_CUSTOM_NOTIFICATIONS.quietHoursEnabled;
+  const quietHoursStart =
+    typeof obj.quietHoursStart === 'string' && hhmmRe.test(obj.quietHoursStart)
+      ? obj.quietHoursStart
+      : DEFAULT_CUSTOM_NOTIFICATIONS.quietHoursStart;
+  const quietHoursEnd =
+    typeof obj.quietHoursEnd === 'string' && hhmmRe.test(obj.quietHoursEnd)
+      ? obj.quietHoursEnd
+      : DEFAULT_CUSTOM_NOTIFICATIONS.quietHoursEnd;
+  const digestEnabled =
+    typeof obj.digestEnabled === 'boolean'
+      ? obj.digestEnabled
+      : DEFAULT_CUSTOM_NOTIFICATIONS.digestEnabled;
+  const digestTime =
+    typeof obj.digestTime === 'string' && hhmmRe.test(obj.digestTime)
+      ? obj.digestTime
+      : DEFAULT_CUSTOM_NOTIFICATIONS.digestTime;
+
   return {
     enabled:
       typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_CUSTOM_NOTIFICATIONS.enabled,
@@ -398,6 +429,11 @@ export function mergeCustomNotifications(raw: unknown): CustomNotificationSettin
       seenVideoIds.length > MAX_SEEN_VIDEO_IDS
         ? seenVideoIds.slice(seenVideoIds.length - MAX_SEEN_VIDEO_IDS)
         : seenVideoIds,
+    quietHoursEnabled,
+    quietHoursStart,
+    quietHoursEnd,
+    digestEnabled,
+    digestTime,
   };
 }
 
@@ -1006,6 +1042,10 @@ export function mergePlayerSettings(raw: unknown): PlayerSettings {
     resumeWatch: mergeResumeWatchSettings(obj.resumeWatch),
     nextPartDetector: mergeNextPartDetectorSettings(obj.nextPartDetector),
     documentPip: mergeDocumentPipSettings(obj.documentPip),
+    showEndTimeDisplay:
+      typeof obj.showEndTimeDisplay === 'boolean'
+        ? obj.showEndTimeDisplay
+        : def.showEndTimeDisplay,
   };
 }
 
@@ -1018,6 +1058,10 @@ export function mergeFeedFilter(raw: unknown): FeedFilterSettings {
       ...DEFAULT_FEED_FILTER,
       mutedKeywords: [],
       mutedChannels: [],
+      hiddenVideoIds: [],
+      markedWatchedVideoIds: [],
+      temporaryMutes: [],
+      spoilerKeywords: [],
     };
   }
   const obj = raw as Record<string, unknown>;
@@ -1058,6 +1102,33 @@ export function mergeFeedFilter(raw: unknown): FeedFilterSettings {
         : null,
     mutedKeywords: normalizeStringList(obj.mutedKeywords),
     mutedChannels: normalizeStringList(obj.mutedChannels),
+    hiddenVideoIds: normalizeStringList(obj.hiddenVideoIds).slice(-500),
+    markedWatchedVideoIds: normalizeStringList(obj.markedWatchedVideoIds).slice(-500),
+    temporaryMutes: (() => {
+      if (!Array.isArray(obj.temporaryMutes)) return [];
+      const now = Date.now();
+      const out: TemporaryMuteEntry[] = [];
+      const seen = new Set<string>();
+      for (const item of obj.temporaryMutes) {
+        if (!item || typeof item !== 'object') continue;
+        const m = item as Record<string, unknown>;
+        const kind = m.kind === 'channel' || m.kind === 'keyword' ? m.kind : null;
+        const value = typeof m.value === 'string' ? m.value.trim() : '';
+        const expiresAt = typeof m.expiresAt === 'number' && Number.isFinite(m.expiresAt) ? m.expiresAt : 0;
+        if (!kind || !value || expiresAt <= now) continue;
+        const dedupeKey = `${kind}:${value.toLowerCase()}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        const id = typeof m.id === 'string' && m.id.trim() ? m.id.trim() : `${kind}_${expiresAt}`;
+        out.push({ id, kind, value, expiresAt });
+      }
+      return out.slice(-100);
+    })(),
+    disableHoverPreview:
+      typeof obj.disableHoverPreview === 'boolean'
+        ? obj.disableHoverPreview
+        : DEFAULT_FEED_FILTER.disableHoverPreview,
+    spoilerKeywords: normalizeStringList(obj.spoilerKeywords),
   };
 }
 
@@ -1206,6 +1277,8 @@ export function mergeSettings(raw: unknown): ExtensionSettings {
   const smartFolders = mergeSmartFolders(obj.smartFolders);
   const musicPlayer = mergeMusicPlayerSettings(obj.musicPlayer);
   const trends = mergeGoogleTrendsSettings(obj.trends);
+  const storageGc = mergeStorageGcSettings(obj.storageGc);
+  const shortcuts = mergeKeyboardShortcuts(obj.shortcuts);
 
   return {
     gridColumns,
@@ -1231,7 +1304,78 @@ export function mergeSettings(raw: unknown): ExtensionSettings {
     smartFolders,
     musicPlayer,
     trends,
+    storageGc,
+    shortcuts,
   };
+}
+
+const SHORTCUT_ACTION_IDS: readonly ShortcutActionId[] = [
+  'speedUp',
+  'speedDown',
+  'speedReset',
+  'toggleDocumentPip',
+  'toggleFloatComments',
+  'toggleMiniPlayer',
+];
+
+function mergeShortcutBinding(raw: unknown, fallback: ShortcutBinding): ShortcutBinding {
+  if (!raw || typeof raw !== 'object') {
+    return { ...fallback };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    key: typeof obj.key === 'string' ? obj.key : fallback.key,
+    altKey: typeof obj.altKey === 'boolean' ? obj.altKey : fallback.altKey,
+    ctrlKey: typeof obj.ctrlKey === 'boolean' ? obj.ctrlKey : fallback.ctrlKey,
+    shiftKey: typeof obj.shiftKey === 'boolean' ? obj.shiftKey : fallback.shiftKey,
+  };
+}
+
+/**
+ * キーボードショートカット統合設定を正規化する
+ */
+function mergeKeyboardShortcuts(raw: unknown): KeyboardShortcutsSettings {
+  const defaultBindings = DEFAULT_KEYBOARD_SHORTCUTS.bindings;
+  const bindings: Record<ShortcutActionId, ShortcutBinding> = {
+    speedUp: { ...defaultBindings.speedUp },
+    speedDown: { ...defaultBindings.speedDown },
+    speedReset: { ...defaultBindings.speedReset },
+    toggleDocumentPip: { ...defaultBindings.toggleDocumentPip },
+    toggleFloatComments: { ...defaultBindings.toggleFloatComments },
+    toggleMiniPlayer: { ...defaultBindings.toggleMiniPlayer },
+  };
+  if (!raw || typeof raw !== 'object') {
+    return { enabled: DEFAULT_KEYBOARD_SHORTCUTS.enabled, bindings };
+  }
+  const obj = raw as Record<string, unknown>;
+  const rawBindings =
+    obj.bindings && typeof obj.bindings === 'object'
+      ? (obj.bindings as Record<string, unknown>)
+      : {};
+  for (const id of SHORTCUT_ACTION_IDS) {
+    bindings[id] = mergeShortcutBinding(rawBindings[id], defaultBindings[id]);
+  }
+  return {
+    enabled:
+      typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_KEYBOARD_SHORTCUTS.enabled,
+    bindings,
+  };
+}
+
+/**
+ * ストレージ自動クリーンアップ（GC）設定を正規化する
+ */
+function mergeStorageGcSettings(raw: unknown): StorageGcSettings {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_STORAGE_GC_SETTINGS };
+  }
+  const obj = raw as Record<string, unknown>;
+  const valid = new Set<number>(STORAGE_GC_RETENTION_OPTIONS);
+  const retentionDays =
+    typeof obj.retentionDays === 'number' && valid.has(obj.retentionDays)
+      ? (obj.retentionDays as StorageGcRetentionDays)
+      : DEFAULT_STORAGE_GC_SETTINGS.retentionDays;
+  return { retentionDays };
 }
 
 /**

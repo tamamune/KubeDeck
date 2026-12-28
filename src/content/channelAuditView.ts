@@ -1,6 +1,7 @@
 import { loadWatchStats } from '../shared/storage';
 import { ExtensionSettings, SubscriptionFolder, WatchStatsStore } from '../shared/types';
 import { parseAgeSeconds } from './feedFilter';
+import { ensureSubscriptionsHubCss } from './lazyStyles';
 import {
   fetchChannelTabPreview,
   SubscribedChannelItem,
@@ -514,6 +515,7 @@ export function renderChannelAuditView(
   settings: ExtensionSettings,
   updateSettings: (patch: Partial<ExtensionSettings>) => void,
 ): void {
+  ensureSubscriptionsHubCss();
   currentContainer = container;
   latestChannelsRef = channels;
   latestSettingsRef = settings;

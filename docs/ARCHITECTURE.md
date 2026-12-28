@@ -14,11 +14,16 @@
 - `src/background/ytapi.ts`：SAPISIDHASH 認証付き YouTube 内部 API（`youtubei/v1`）クライアント（`playlistIds` / `addVideo` / `removeVideo`）
 - `src/background/taService.ts`：音楽の自動登録（急上昇ミュージック・プレイリスト自動同期）本体（`tf-ta-*` 台帳・`youtube-trending.info` / Data API 切替・3時間アラーム・20時間判定）
 - `src/background/trendingRankingService.ts`：急上昇ランキング（`youtube-trending.info` 全カテゴリ・過去日キャッシュ／YouTube Data API v3 総合・ジャンル別・クォータ使用量管理）サービス
+- `src/background/storageGcService.ts`：ストレージ自動クリーンアップ（GC・1日1回アラーム／起動時チェック）および容量・キー別上位ランキング集計サービス
+- `src/background/backupService.ts`：ローカル JSON バックアップ出力・スキーマ検証付きインポート・上書き前スナップショット自動退避・ワンクリックロールバックサービス
 
 ## `src/content/`
 - `src/content/index.ts`：Content Script エントリポイント（設定読み込み・監視・各機能モジュールの初期化と適用）
+- `src/content/selectors.ts`：主要 YouTube DOM セレクタの集中管理・フォールバック取得ヘルパー・疎通チェック・診断ログ用メモリリングバッファ（最大80件）
+- `src/content/lazyStyles.ts`：専用画面・モーダル向け CSS（`04-subscriptions-hub.css`, `06-modals.css`）を初回表示時のみ動的注入するローダー
 - `src/content/layout.ts`：動画・ショートグリッドの列数調整、フィルタ・ソート適用、ショート補完など全体レイアウト制御
 - `src/content/feedFilter.ts`：動画メタデータ抽出およびホーム／フィード動画のフィルタリング・並び替えロジック
+- `src/content/feedCardControls.ts`：フィードカード単位のワンクリック非表示・視聴済みマーク・24時間一時ミュート・ネタバレぼかし・ホバー自動再生プレビュー無効化制御
 - `src/content/tagBar.ts`：チップバー下にホーム向け「スマートフォルダ」ドロップダウン（左）と「並び替え・表示/フィルタ（列数調整・スマートフォルダ優先制御を内包）」（右）を追加する統合ツールバー UI
 - `src/content/shortsSupplement.ts`：ショート棚の不足カードを初期データや他シェルフから補完する処理
 - `src/content/dummyThumbnails.ts`：動画・ショート等のサムネイル画像をダミー画像に差し替える機能
@@ -47,7 +52,7 @@
 - `src/content/liveScheduleView.ts`：配信中・配信予定・プレミア公開の番組表ビューと開始5分前通知バナー表示
 - `src/content/randomPlayModal.ts`：「おまかせ・まとめて再生」統合モーダル（1本ランダム抽選 / まとめて消化キュー連続再生の2モード切替）
 - `src/content/digestQueue.ts`：フォルダ横断「ワンクリック消化キュー（仮プレイリスト）」生成・連続自動再生・完了管理
-- `src/content/settingsModal.ts`：YouTube 画面中央に表示する全設定一元化モーダル（5タブ構成のシェルと状態同期）
+- `src/content/settingsModal.ts`：YouTube 画面中央に表示する全設定一元化モーダル（6タブ構成のシェルと状態同期）
 - `src/content/videoTagCollector.ts`：視聴中動画のハッシュタグおよび動画タグを収集して設定へ保存するモジュール
 - `src/content/randomTagSearch.ts`：検索ボックスのサジェスト先頭欄へ「タグ検索（1個／2個／3個）」ランダム検索ボタンを表示するモジュール（2個以上は `|` でOR検索）
 - `src/content/descriptionTranslator.ts`：説明欄テキストの日本語翻訳判定および Background 経由での翻訳取得・キャッシュ／重複リクエスト抑止モジュール
@@ -70,16 +75,19 @@
 - `src/content/settings/playerTab.ts`：タブ3「プレイヤー」（フロートコメント、自動字幕、タイムスタンプ、Canvasミニプレイヤー、Document PiP、SponsorBlock、カスタム終了画面、続きから再生、次パート検知、音声エンハンサー、リマインダー）
 - `src/content/settings/playerProfilesSection.ts`：設定モーダル内の保存済み自動プロファイル一覧（チャンネル名解決・別タブリンク・インライン編集・削除）
 - `src/content/settings/tagsStatsTab.ts`：タブ4「タグ・統計」（収集タグ管理・動画タグ自動収集設定／視聴統計ダッシュボードのサブタブ切替）
-- `src/content/settings/driveSyncTab.ts`：タブ5「データ・同期」（Google Drive 同期ステータス・復元/保存・同期範囲確認・OAuth 2.0 接続設定）
+- `src/content/settings/driveSyncTab.ts`：タブ5「データ・同期」（Google Drive 同期ステータス・復元/保存・同期範囲確認・OAuth 2.0 接続設定・ローカルバックアップ統合）
+- `src/content/settings/backupSection.ts`：ローカル JSON エクスポート／差分プレビュー付きインポート／直前世代ロールバック UI セクション
+- `src/content/settings/shortcutsSection.ts`：プレイヤー統合キーボードショートカット一覧・変更・初期化・競合警告 UI セクション
+- `src/content/settings/healthCheckTab.ts`：タブ6「ヘルスチェック」（ストレージ容量＆GC設定・Drive同期/トークン状態・セレクタ疎通チェック・内部ログ＆診断レポートコピー）
 
 ## `src/content/styles/`
 - `src/content/styles/00-tokens.css`：KubeDeck 共通デザイントークン（ライト／ダーク自動追従）・上部共通タブバー・スリム化タグバー／クイックメニュー／設定モーダル5タブ拡張・ボタン形状統一スタイル
 - `src/content/styles/01-grid-and-tagbar.css`：動画・ショート列数調整、検索・再生リストグリッド、タグバー・フィルタポップオーバー
 - `src/content/styles/02-sidebar-and-menus.css`：左サイドバー、アカウントメニュー、カスタム通知パネル
 - `src/content/styles/03-playlists-and-thumbs.css`：再生リストデッキ、視聴中カード、消化キュー、サムネイル補助（クイック追加・L字枠線・フォルダバッジ・ダミーサムネイル）
-- `src/content/styles/04-subscriptions-hub.css`：登録チャンネル画面（過去7日間・フォルダ整理・フォルダフィード・ライブ番組表・棚卸しアシスタント）
+- `src/content/styles/04-subscriptions-hub.css`：登録チャンネル画面（過去7日間・フォルダ整理・フォルダフィード・ライブ番組表・棚卸しアシスタント）※遅延注入対象
 - `src/content/styles/05-player.css`：プレイヤー拡張UI（クイック設定ボタン・ポップアップ、タイムスタンプ、フロートコメント、カスタム終了画面、SponsorBlock、Canvasミニプレイヤー、Document PiP、リマインダー）
-- `src/content/styles/06-modals.css`：設定モーダル、タグ管理、視聴統計、おまかせ・消化キュー統合モーダル、AIフォルダ提案モーダル、スマートフォルダ編集モーダル
+- `src/content/styles/06-modals.css`：設定モーダル、ヘルスチェックタブ、タグ管理、視聴統計、おまかせ・消化キュー統合モーダル、AIフォルダ提案モーダル、スマートフォルダ編集モーダル ※遅延注入対象
 - `src/content/styles/07-music-dock.css`：ホーム画面右側ミュージックプレイヤードック（CD回転・スワイプ・動画切替・ドロワー）スタイル
 
 ## `src/content/player/`
@@ -94,7 +102,9 @@
 - `src/content/player/sponsorBlock.ts`：SponsorBlock API 連携（シークバー色表示・自動スキップ・手動スキップボタン・ミュート・元に戻す通知）
 - `src/content/player/miniPlayer.ts`：スクロール追従 Canvas ミニプレイヤー（4隅配置・ドラッグ移動・クリック再生/一時停止・下部シークバー）
 - `src/content/player/documentPip.ts`：Document Picture-in-Picture 高機能ミニ窓（DOM移動＆確実復帰・速度/キュー/ナイト/コメント操作バー、クイック設定から起動）
-- `src/content/player/watchReminders.ts`：就寝時間リマインダー・休憩リマインダーの監視とオーバーレイ表示
+- `src/content/player/watchReminders.ts`：就寝時間リマインダー・休憩リマインダーの監視とオーバーレイ表示（おやすみ時間帯の抑止・保留カウント連携対応）
+- `src/content/player/keyboardShortcuts.ts`：再生速度・Document PiP・フロートコメント・ミニプレイヤー切替のキーボードショートカット一元管理・YouTube 標準キー競合検知
+- `src/content/player/endTimeDisplay.ts`：現在の再生速度・シーク・一時停止に追従する終了予定時刻（時計ベース）バッジ表示モジュール
 - `src/content/player/watchStatsTracker.ts`：視聴統計（月別×チャンネル別・時間帯別・完了率・最終視聴日時）の実再生秒数計測・差分保存モジュール
 - `src/content/player/resumeWatchManager.ts`：長尺動画・対象フォルダ・ピン留め動画の再生位置自動保存・完了消去・自動シーク再開モジュール
 - `src/content/player/audioEnhancer.ts`：Web Audio API による音量ノーマライズ・ナイトモード・ブースト・チャンネル別音量補正モジュール
@@ -107,6 +117,7 @@
 ## `src/shared/`
 - `src/shared/types.ts`：拡張機能全体の設定・フィルタ・フォルダ・タグ収集などの共通型定義とデフォルト値
 - `src/shared/syncTypes.ts`：Google Drive 同期用の定数・エンベロープ・メッセージ・ステータス型定義
+- `src/shared/backupTypes.ts`：ローカル JSON バックアップのスキーマ定義・件数サマリー抽出・バージョン検証＆差分プレビュー関数
 - `src/shared/storage.ts`：`chrome.storage` を使った設定・Google Drive 同期状態の読み書き・購読・マージ処理
 - `src/shared/defaultSubscriptionFolders.ts`：既定の登録チャンネル階層フォルダ構成プリセットと適用ロジック
 - `src/shared/presetFolderChannels.ts`：CSV 分類結果から自動生成されたプリセットフォルダ別のチャンネル割り当てデータ
@@ -132,6 +143,7 @@
 - `src/music/components/PlayerView.tsx`：メイン再生画面（CD/動画切替・シーク・再生操作・キュー導線）
 - `src/music/components/PlaylistsView.tsx`：YouTube 再生リスト一覧および再生リスト詳細画面
 - `src/music/components/QueueView.tsx`：再生キュー一覧・並び替え・削除画面
-- `src/music/components/LibraryView.tsx`：ライブラリ画面（表示／非表示切替対応・お気に入り曲一覧）
+- `src/music/components/LibraryView.tsx`：ライブラリ画面（表示／非表示切替対応・お気に入り曲一覧・PC引き継ぎセクション統合）
+- `src/music/components/HandoffSection.tsx`：Drive 同期経由で PC 側の「途中から再生（?t=秒数）」と「引き継ぎキュー」を一覧表示・起動するコンポーネント
 - `src/music/components/SettingsView.tsx`：Google ログイン・Drive 同期・プレイヤー設定画面
 - `src/music/styles/music.css`：モバイル向けダーク／ライト対応スタイルシート

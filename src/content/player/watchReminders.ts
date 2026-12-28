@@ -1,12 +1,15 @@
-import { PlayerSettings } from '../../shared/types';
+import { CustomNotificationSettings, PlayerSettings } from '../../shared/types';
+import { isInQuietHours } from '../customNotifications';
 import { getCurrentWatchVideoId, getMainVideo, isAdCurrentlyPlaying } from './types';
 
 const OVERLAY_CLASS = 'ytc-reminder-overlay';
 const STORAGE_BEDTIME_SNOOZE = 'ytc_bedtime_snooze_until';
 const STORAGE_BEDTIME_SKIP = 'ytc_bedtime_skip_until';
 const STORAGE_BREAK_SKIP = 'ytc_break_skip_until';
+const STORAGE_DEFERRED_REMINDER_COUNT = 'ytc_reminder_deferred_count';
 
 let settingsRef: PlayerSettings | null = null;
+let notifSettingsRef: CustomNotificationSettings | null = null;
 let tickTimer: number | null = null;
 let overlayEl: HTMLElement | null = null;
 let activeMode: 'bedtime' | 'break' | null = null;
@@ -306,7 +309,18 @@ function tick(): void {
       continuousWatchSeconds++;
       const thresholdSec = settingsRef.breakReminder.intervalMinutes * 60;
       if (continuousWatchSeconds >= thresholdSec) {
-        showBreakOverlay();
+        if (notifSettingsRef && isInQuietHours(notifSettingsRef)) {
+          // おやすみ時間帯中は割り込みを抑止し、まとめ通知用にカウントだけ記録
+          continuousWatchSeconds = 0;
+          try {
+            const prev = Number(localStorage.getItem(STORAGE_DEFERRED_REMINDER_COUNT) ?? '0') || 0;
+            localStorage.setItem(STORAGE_DEFERRED_REMINDER_COUNT, String(prev + 1));
+          } catch {
+            // 無視
+          }
+        } else {
+          showBreakOverlay();
+        }
       }
     }
   }
@@ -315,8 +329,14 @@ function tick(): void {
 /**
  * 視聴管理・リマインダー機能を更新する
  */
-export function updateWatchReminders(playerSettings: PlayerSettings): void {
+export function updateWatchReminders(
+  playerSettings: PlayerSettings,
+  customNotifications?: CustomNotificationSettings,
+): void {
   settingsRef = playerSettings;
+  if (customNotifications) {
+    notifSettingsRef = customNotifications;
+  }
 
   const anyEnabled = playerSettings.bedtimeReminder.enabled || playerSettings.breakReminder.enabled;
   if (!anyEnabled) {

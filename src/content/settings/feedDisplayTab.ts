@@ -136,6 +136,137 @@ export function buildFeedDisplayTab(
       updateFilter({ hideMembersOnly }),
     ),
   );
+  noiseCard.appendChild(
+    createToggleRow(
+      'ホバー自動再生プレビューを無効化（軽量化）',
+      'フィード上のサムネイルにマウスを乗せた際の動画プレビュー再生を停止します。',
+      ff.disableHoverPreview,
+      (disableHoverPreview) => updateFilter({ disableHoverPreview }),
+    ),
+  );
+
+  // スポイラー（ネタバレ）ぼかしキーワード
+  const spoilerBlock = el('div', 'ytc-modal-subblock');
+  spoilerBlock.appendChild(
+    el('div', 'ytc-modal-setting-label', `スポイラー（ネタバレ）ぼかしキーワード（${ff.spoilerKeywords.length}件）`),
+  );
+  const spRow = el('div', 'ytc-modal-input-row');
+  const spInput = document.createElement('input');
+  spInput.type = 'text';
+  spInput.className = 'ytc-modal-input';
+  spInput.placeholder = '例: 最終回, ラスボス, ネタバレ';
+  const spAddBtn = el('button', 'ytc-modal-btn', '追加');
+  spAddBtn.type = 'button';
+  spAddBtn.addEventListener('click', () => {
+    const val = spInput.value.trim();
+    if (!val) return;
+    if (!ff.spoilerKeywords.some((k) => k.toLowerCase() === val.toLowerCase())) {
+      updateFilter({ spoilerKeywords: [...ff.spoilerKeywords, val] });
+    }
+    spInput.value = '';
+  });
+  spRow.append(spInput, spAddBtn);
+  spoilerBlock.appendChild(spRow);
+  if (ff.spoilerKeywords.length > 0) {
+    const chipWrap = el('div', 'ytc-hc-actions');
+    for (const kw of ff.spoilerKeywords) {
+      const chip = el('button', 'ytc-modal-btn', `${kw} ×`);
+      chip.type = 'button';
+      chip.addEventListener('click', () => {
+        updateFilter({ spoilerKeywords: ff.spoilerKeywords.filter((k) => k !== kw) });
+      });
+      chipWrap.appendChild(chip);
+    }
+    spoilerBlock.appendChild(chipWrap);
+  }
+  noiseCard.appendChild(spoilerBlock);
+
+  // 一時ミュート（期限付き）
+  const activeMutes = ff.temporaryMutes.filter((m) => m.expiresAt > Date.now());
+  const tmBlock = el('div', 'ytc-modal-subblock');
+  tmBlock.appendChild(
+    el('div', 'ytc-modal-setting-label', `一時ミュート・期限付き（${activeMutes.length}件）`),
+  );
+  const tmRow = el('div', 'ytc-modal-input-row');
+  const tmKind = document.createElement('select');
+  tmKind.className = 'ytc-modal-input';
+  tmKind.innerHTML = '<option value="channel">チャンネル</option><option value="keyword">キーワード</option>';
+  const tmValue = document.createElement('input');
+  tmValue.type = 'text';
+  tmValue.className = 'ytc-modal-input';
+  tmValue.placeholder = '名前またはキーワード';
+  const tmDur = document.createElement('select');
+  tmDur.className = 'ytc-modal-input';
+  tmDur.innerHTML = '<option value="24">24時間</option><option value="168">7日間</option>';
+  const tmAddBtn = el('button', 'ytc-modal-btn', '追加');
+  tmAddBtn.type = 'button';
+  tmAddBtn.addEventListener('click', () => {
+    const value = tmValue.value.trim();
+    if (!value) return;
+    const kind: 'channel' | 'keyword' = tmKind.value === 'keyword' ? 'keyword' : 'channel';
+    const hours = Number(tmDur.value) === 168 ? 168 : 24;
+    const expiresAt = Date.now() + hours * 3600 * 1000;
+    updateFilter({
+      temporaryMutes: [
+        ...activeMutes.filter(
+          (m) => !(m.kind === kind && m.value.toLowerCase() === value.toLowerCase()),
+        ),
+        { id: `${kind}_${Date.now()}`, kind, value, expiresAt },
+      ].slice(-100),
+    });
+    tmValue.value = '';
+  });
+  tmRow.append(tmKind, tmValue, tmDur, tmAddBtn);
+  tmBlock.appendChild(tmRow);
+  if (activeMutes.length > 0) {
+    const list = el('div', 'ytc-hc-list');
+    for (const m of activeMutes) {
+      const r = el('div', 'ytc-hc-row');
+      const remainHours = Math.max(1, Math.ceil((m.expiresAt - Date.now()) / 3600000));
+      r.append(
+        el(
+          'span',
+          'ytc-hc-row-title',
+          `[${m.kind === 'channel' ? 'CH' : 'KW'}] ${m.value}（残り約${remainHours}時間）`,
+        ),
+      );
+      const rmBtn = el('button', 'ytc-modal-btn', '解除');
+      rmBtn.type = 'button';
+      rmBtn.addEventListener('click', () => {
+        updateFilter({ temporaryMutes: ff.temporaryMutes.filter((x) => x.id !== m.id) });
+      });
+      r.appendChild(rmBtn);
+      list.appendChild(r);
+    }
+    tmBlock.appendChild(list);
+  }
+  noiseCard.appendChild(tmBlock);
+
+  // ワンクリック非表示 / 視聴済みマークのリセット
+  if (ff.hiddenVideoIds.length > 0 || ff.markedWatchedVideoIds.length > 0) {
+    const resetRow = el('div', 'ytc-hc-actions');
+    if (ff.hiddenVideoIds.length > 0) {
+      const clearHiddenBtn = el(
+        'button',
+        'ytc-modal-btn',
+        `非表示動画を全解除 (${ff.hiddenVideoIds.length}件)`,
+      );
+      clearHiddenBtn.type = 'button';
+      clearHiddenBtn.addEventListener('click', () => updateFilter({ hiddenVideoIds: [] }));
+      resetRow.appendChild(clearHiddenBtn);
+    }
+    if (ff.markedWatchedVideoIds.length > 0) {
+      const clearWatchedBtn = el(
+        'button',
+        'ytc-modal-btn',
+        `視聴済みマークを全解除 (${ff.markedWatchedVideoIds.length}件)`,
+      );
+      clearWatchedBtn.type = 'button';
+      clearWatchedBtn.addEventListener('click', () => updateFilter({ markedWatchedVideoIds: [] }));
+      resetRow.appendChild(clearWatchedBtn);
+    }
+    noiseCard.appendChild(resetRow);
+  }
   container.appendChild(noiseCard);
 
   // 3. スマートフォルダ（一般設定へ移設）

@@ -1,3 +1,4 @@
+import { ensureModalsCss } from './lazyStyles';
 import {
   DigestQueuePreset,
   ExtensionSettings,
@@ -772,6 +773,7 @@ export function openRandomPlayModal(
     customSourceLabel?: string;
   },
 ): void {
+  ensureModalsCss();
   latestSettings = settings;
   latestUpdateCallback = updateSettings;
   activeMode = options?.initialMode ?? 'random';

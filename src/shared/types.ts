@@ -32,6 +32,16 @@ export type LiveFilterMode = 'all' | 'only' | 'exclude';
 export type SubscriptionFilterMode = 'all' | 'subscribed' | 'unsubscribed';
 
 /**
+ * 期限付き一時ミュート定義
+ */
+export interface TemporaryMuteEntry {
+  id: string;
+  kind: 'channel' | 'keyword';
+  value: string;
+  expiresAt: number;
+}
+
+/**
  * 並び替え・ノイズフィルタ・NGミュート設定
  */
 export interface FeedFilterSettings {
@@ -57,6 +67,16 @@ export interface FeedFilterSettings {
   mutedKeywords: string[];
   /** NGチャンネル名（チャンネル名部分一致） */
   mutedChannels: string[];
+  /** ワンクリックで非表示にした動画ID一覧（最大500件） */
+  hiddenVideoIds: string[];
+  /** ワンクリックで視聴済みマークした動画ID一覧（最大500件） */
+  markedWatchedVideoIds: string[];
+  /** 期限付き一時ミュート（チャンネル / キーワード） */
+  temporaryMutes: TemporaryMuteEntry[];
+  /** フィード上のホバー自動再生プレビューを無効化する（軽量化） */
+  disableHoverPreview: boolean;
+  /** スポイラー（ネタバレ）ぼかし対象キーワード */
+  spoilerKeywords: string[];
 }
 
 /**
@@ -74,6 +94,11 @@ export const DEFAULT_FEED_FILTER: FeedFilterSettings = {
   activeSmartFolderId: null,
   mutedKeywords: [],
   mutedChannels: [],
+  hiddenVideoIds: [],
+  markedWatchedVideoIds: [],
+  temporaryMutes: [],
+  disableHoverPreview: false,
+  spoilerKeywords: [],
 };
 
 /**
@@ -187,6 +212,16 @@ export interface CustomNotificationSettings {
   keywords: string[];
   /** 既読にした動画ID配列（最新200件まで保持） */
   seenVideoIds: string[];
+  /** おやすみモード（指定時間帯はポップアップ・休憩割り込みを抑止） */
+  quietHoursEnabled: boolean;
+  /** おやすみ開始時刻（HH:MM） */
+  quietHoursStart: string;
+  /** おやすみ終了時刻（HH:MM） */
+  quietHoursEnd: string;
+  /** ダイジェスト（まとめ）通知を有効にするか */
+  digestEnabled: boolean;
+  /** ダイジェスト通知時刻（HH:MM） */
+  digestTime: string;
 }
 
 /**
@@ -197,6 +232,11 @@ export const DEFAULT_CUSTOM_NOTIFICATIONS: CustomNotificationSettings = {
   channelKeys: [],
   keywords: [],
   seenVideoIds: [],
+  quietHoursEnabled: false,
+  quietHoursStart: '23:00',
+  quietHoursEnd: '07:00',
+  digestEnabled: false,
+  digestTime: '20:00',
 };
 
 /** 透明フロートコメントの配置モード */
@@ -525,6 +565,8 @@ export interface PlayerSettings {
   nextPartDetector: NextPartDetectorSettings;
   /** Document Picture-in-Picture 設定 */
   documentPip: DocumentPipSettings;
+  /** 終了予定時刻（時計ベース・再生速度連動）をプレイヤーに表示するか */
+  showEndTimeDisplay: boolean;
 }
 
 /**
@@ -532,6 +574,7 @@ export interface PlayerSettings {
  */
 export const DEFAULT_PLAYER_SETTINGS: PlayerSettings = {
   timestampsEnabled: true,
+  showEndTimeDisplay: true,
   floatComments: {
     enabled: true,
     position: 'left',
@@ -643,7 +686,63 @@ export interface ExtensionSettings {
   musicPlayer: MusicPlayerSettings;
   /** Google 急上昇ワードの地域設定 */
   trends: GoogleTrendsSettings;
+  /** ストレージ自動クリーンアップ（GC）設定 */
+  storageGc: StorageGcSettings;
+  /** キーボードショートカット統合設定 */
+  shortcuts: KeyboardShortcutsSettings;
 }
+
+/** キーボードショートカットのアクションID */
+export type ShortcutActionId =
+  | 'speedUp'
+  | 'speedDown'
+  | 'speedReset'
+  | 'toggleDocumentPip'
+  | 'toggleFloatComments'
+  | 'toggleMiniPlayer';
+
+/** キーバインド1件（key が空文字なら未割り当て） */
+export interface ShortcutBinding {
+  key: string;
+  altKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+}
+
+/** キーボードショートカット設定 */
+export interface KeyboardShortcutsSettings {
+  enabled: boolean;
+  bindings: Record<ShortcutActionId, ShortcutBinding>;
+}
+
+/** 初期キーボードショートカット設定 */
+export const DEFAULT_KEYBOARD_SHORTCUTS: KeyboardShortcutsSettings = {
+  enabled: true,
+  bindings: {
+    speedUp: { key: ']', altKey: true, ctrlKey: false, shiftKey: false },
+    speedDown: { key: '[', altKey: true, ctrlKey: false, shiftKey: false },
+    speedReset: { key: '0', altKey: true, ctrlKey: false, shiftKey: false },
+    toggleDocumentPip: { key: 'p', altKey: true, ctrlKey: false, shiftKey: false },
+    toggleFloatComments: { key: 'c', altKey: true, ctrlKey: false, shiftKey: false },
+    toggleMiniPlayer: { key: 'm', altKey: true, ctrlKey: false, shiftKey: false },
+  },
+};
+
+/** ストレージ自動クリーンアップ保持期間の選択肢（日数。0は無制限） */
+export const STORAGE_GC_RETENTION_OPTIONS = [30, 90, 180, 0] as const;
+
+/** ストレージ自動クリーンアップ保持期間の型 */
+export type StorageGcRetentionDays = (typeof STORAGE_GC_RETENTION_OPTIONS)[number];
+
+/** ストレージ自動クリーンアップ（GC）設定 */
+export interface StorageGcSettings {
+  /** 古いキャッシュ・ログを自動削除する保持期間（日数。0は無制限） */
+  retentionDays: StorageGcRetentionDays;
+}
+
+export const DEFAULT_STORAGE_GC_SETTINGS: StorageGcSettings = {
+  retentionDays: 90,
+};
 
 /** Google 急上昇ワードの地域設定 */
 export interface GoogleTrendsSettings {
@@ -720,5 +819,17 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   trends: {
     ...DEFAULT_GOOGLE_TRENDS_SETTINGS,
     trackedRegions: [...DEFAULT_GOOGLE_TRENDS_SETTINGS.trackedRegions],
+  },
+  storageGc: { ...DEFAULT_STORAGE_GC_SETTINGS },
+  shortcuts: {
+    enabled: DEFAULT_KEYBOARD_SHORTCUTS.enabled,
+    bindings: {
+      speedUp: { ...DEFAULT_KEYBOARD_SHORTCUTS.bindings.speedUp },
+      speedDown: { ...DEFAULT_KEYBOARD_SHORTCUTS.bindings.speedDown },
+      speedReset: { ...DEFAULT_KEYBOARD_SHORTCUTS.bindings.speedReset },
+      toggleDocumentPip: { ...DEFAULT_KEYBOARD_SHORTCUTS.bindings.toggleDocumentPip },
+      toggleFloatComments: { ...DEFAULT_KEYBOARD_SHORTCUTS.bindings.toggleFloatComments },
+      toggleMiniPlayer: { ...DEFAULT_KEYBOARD_SHORTCUTS.bindings.toggleMiniPlayer },
+    },
   },
 };

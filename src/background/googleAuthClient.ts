@@ -179,6 +179,47 @@ export async function hasStoredRefreshToken(clientId: string): Promise<boolean> 
 }
 
 /**
+ * 診断表示用の認証メタ情報を返す（トークン文字列そのものは絶対に返さない）
+ */
+export interface AuthHealthInfo {
+  hasAccessToken: boolean;
+  expiresAt: number | null;
+  hasRefreshToken: boolean;
+  authMode: 'pkce' | 'implicit' | 'manifest' | 'none';
+}
+
+export async function getAuthHealthInfo(customClientId: string): Promise<AuthHealthInfo> {
+  const trimmed = customClientId.trim();
+  if (trimmed) {
+    const entry = await loadCachedWebTokenEntry(trimmed);
+    const hasAccessToken = Boolean(getValidTokenFromEntry(entry));
+    const hasRefreshToken = Boolean(
+      entry && typeof entry.refreshToken === 'string' && entry.refreshToken.length > 0,
+    );
+    return {
+      hasAccessToken,
+      expiresAt: entry && typeof entry.expiresAt === 'number' ? entry.expiresAt : null,
+      hasRefreshToken,
+      authMode: hasRefreshToken ? 'pkce' : entry ? 'implicit' : 'none',
+    };
+  }
+  if (hasManifestOAuthConfig()) {
+    return {
+      hasAccessToken: false,
+      expiresAt: null,
+      hasRefreshToken: false,
+      authMode: 'manifest',
+    };
+  }
+  return {
+    hasAccessToken: false,
+    expiresAt: null,
+    hasRefreshToken: false,
+    authMode: 'none',
+  };
+}
+
+/**
  * Drive API の about エンドポイントからメールアドレスを取得し login_hint 用に返す
  */
 async function fetchUserEmailHint(accessToken: string): Promise<string | undefined> {

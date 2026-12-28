@@ -1,5 +1,7 @@
 import { PRESET_CHANNEL_NAMES } from '../shared/presetFolderChannels';
-import { ExtensionSettings } from '../shared/types';
+import { CustomNotificationSettings, ExtensionSettings } from '../shared/types';
+import { appendVideoToDigestQueue, showDigestToast } from './digestQueue';
+import { querySelectorWithFallback } from './selectors';
 import { openSettingsModal } from './settingsModal';
 import {
   fetchSubscriptionRecentVideos,
@@ -13,7 +15,159 @@ const BADGE_CLASS = 'ytc-notif-custom-badge';
 const TAB_ATTR = 'data-ytc-notif-tab';
 const TOAST_STACK_ID = 'ytc-notif-toast-stack';
 const POPPED_IDS_STORAGE_KEY = 'ytc_notif_popped_ids';
+const QUIET_QUEUE_STORAGE_KEY = 'ytc_notif_quiet_queue';
+const LAST_DIGEST_DAY_STORAGE_KEY = 'ytc_notif_last_digest_day';
+const DEFERRED_REMINDER_COUNT_KEY = 'ytc_reminder_deferred_count';
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
+
+function parseHhmmMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return 0;
+  return h * 60 + m;
+}
+
+/**
+ * 現在時刻がおやすみ時間帯（日跨ぎ対応）に含まれるか判定する
+ */
+export function isInQuietHours(
+  cn: Pick<CustomNotificationSettings, 'quietHoursEnabled' | 'quietHoursStart' | 'quietHoursEnd'>,
+  now = new Date(),
+): boolean {
+  if (!cn.quietHoursEnabled) return false;
+  const start = parseHhmmMinutes(cn.quietHoursStart);
+  const end = parseHhmmMinutes(cn.quietHoursEnd);
+  if (start === end) return false;
+  const cur = now.getHours() * 60 + now.getMinutes();
+  return start < end ? cur >= start && cur < end : cur >= start || cur < end;
+}
+
+function getTodayKey(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+function readQuietQueue(): string[] {
+  try {
+    const raw = localStorage.getItem(QUIET_QUEUE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeQuietQueue(ids: string[]): void {
+  try {
+    localStorage.setItem(QUIET_QUEUE_STORAGE_KEY, JSON.stringify(ids.slice(-MAX_POPPED_IDS)));
+  } catch {
+    // 無視
+  }
+}
+
+function showDigestSummaryToast(
+  items: MatchedNotificationItem[],
+  deferredReminderCount: number,
+): void {
+  const stack = ensureToastStack();
+  const toast = document.createElement('div');
+  toast.className = 'ytc-notif-toast ytc-cn-digest-toast';
+
+  const body = document.createElement('div');
+  body.className = 'ytc-notif-toast-body';
+  const badge = document.createElement('div');
+  badge.className = 'ytc-notif-toast-label';
+  badge.textContent = 'まとめ通知（ダイジェスト）';
+  const msg = document.createElement('div');
+  msg.className = 'ytc-notif-toast-title';
+  const parts: string[] = [];
+  if (items.length > 0) parts.push(`新着動画 ${items.length}件`);
+  if (deferredReminderCount > 0) parts.push(`保留リマインダー ${deferredReminderCount}件`);
+  msg.textContent = `${parts.join(' / ')} がたまっています。`;
+
+  const actions = document.createElement('div');
+  actions.className = 'ytc-cn-card-actions';
+  if (items.length > 0) {
+    const queueBtn = document.createElement('button');
+    queueBtn.type = 'button';
+    queueBtn.className = 'ytc-cn-action-btn';
+    queueBtn.textContent = 'まとめて再生キューへ';
+    queueBtn.addEventListener('click', () => {
+      void Promise.all(
+        items.slice(0, 20).map((it) =>
+          appendVideoToDigestQueue({
+            videoId: it.video.videoId,
+            title: it.video.title,
+            channelName: it.video.channelName,
+            thumbnailUrl: it.video.thumbnailUrl,
+            watchUrl: it.video.watchUrl,
+            durationText: it.video.durationText ?? '',
+            publishedText: it.video.publishedText ?? '',
+          }),
+        ),
+      ).then(() => {
+        showDigestToast(`${Math.min(items.length, 20)}件を再生キューに追加しました`);
+        removeToastElement(toast);
+      });
+    });
+    actions.appendChild(queueBtn);
+  }
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'ytc-cn-action-btn';
+  closeBtn.textContent = '閉じる';
+  closeBtn.addEventListener('click', () => removeToastElement(toast));
+  actions.appendChild(closeBtn);
+
+  body.append(badge, msg, actions);
+  toast.appendChild(body);
+  stack.appendChild(toast);
+  requestAnimationFrame(() => toast.classList.add('is-visible'));
+  window.setTimeout(() => removeToastElement(toast), 12000);
+}
+
+function maybeDispatchDigestNotification(
+  settings: ExtensionSettings,
+  matchedItems: MatchedNotificationItem[],
+): void {
+  const cn = settings.customNotifications;
+  if (!cn.digestEnabled) return;
+  const now = new Date();
+  if (isInQuietHours(cn, now)) return;
+
+  const today = getTodayKey(now);
+  try {
+    if (localStorage.getItem(LAST_DIGEST_DAY_STORAGE_KEY) === today) return;
+  } catch {
+    return;
+  }
+
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  if (nowMin < parseHhmmMinutes(cn.digestTime)) return;
+
+  const quietIds = new Set(readQuietQueue());
+  const seenSet = new Set(cn.seenVideoIds);
+  const targets = matchedItems.filter(
+    (it) => quietIds.has(it.video.videoId) || !seenSet.has(it.video.videoId),
+  );
+  let deferredReminders = 0;
+  try {
+    deferredReminders = Number(localStorage.getItem(DEFERRED_REMINDER_COUNT_KEY) ?? '0') || 0;
+  } catch {
+    deferredReminders = 0;
+  }
+
+  if (targets.length === 0 && deferredReminders === 0) return;
+
+  try {
+    localStorage.setItem(LAST_DIGEST_DAY_STORAGE_KEY, today);
+    localStorage.setItem(QUIET_QUEUE_STORAGE_KEY, '[]');
+    localStorage.setItem(DEFERRED_REMINDER_COUNT_KEY, '0');
+  } catch {
+    // 無視
+  }
+  showDigestSummaryToast(targets, deferredReminders);
+}
 const MAX_DISPLAY_ITEMS = 30;
 const MAX_SEEN_IDS = 200;
 const MAX_POPPED_IDS = 200;
@@ -201,6 +355,19 @@ function dispatchPopupsForNewItems(
       !poppedVideoIds.has(item.video.videoId),
   );
   if (unreadUnpopped.length === 0) return;
+
+  // おやすみ時間帯中はポップアップを出さず保留キューへ蓄積
+  if (isInQuietHours(settings.customNotifications)) {
+    const queued = new Set(readQuietQueue());
+    for (const item of unreadUnpopped) {
+      queued.add(item.video.videoId);
+      poppedVideoIds.add(item.video.videoId);
+    }
+    poppedIdsInitialized = true;
+    writeQuietQueue(Array.from(queued));
+    savePoppedIds();
+    return;
+  }
 
   if (!poppedIdsInitialized) {
     // 初回は大量表示を防ぎ、直近24時間以内の最新3件のみポップアップ表示する
@@ -435,7 +602,9 @@ function markAllSeen(items: MatchedNotificationItem[]): void {
  * ヘッダーの通知ベルアイコンに未読件数バッジを反映する
  */
 function updateHeaderBadge(unreadCount: number): void {
-  const bellHost = document.querySelector<HTMLElement>('ytd-notification-topbar-button-renderer');
+  const bellHost = querySelectorWithFallback<HTMLElement>('notificationBell', document, {
+    silent: true,
+  });
   if (!bellHost) return;
 
   const existing = bellHost.querySelector<HTMLElement>(`.${BADGE_CLASS}`);
@@ -636,7 +805,9 @@ function renderNotificationPanelSection(
         row.className = `ytc-cn-item${isUnread ? ' is-unread' : ''}`;
         row.href = item.video.watchUrl;
         row.addEventListener('click', (e) => {
-          if ((e.target as HTMLElement | null)?.closest('.ytc-quick-pl-btn')) {
+          if (
+            (e.target as HTMLElement | null)?.closest('.ytc-quick-pl-btn, .ytc-cn-action-btn')
+          ) {
             return;
           }
           markVideoSeen(item.video.videoId);
@@ -685,6 +856,60 @@ function renderNotificationPanelSection(
         }
 
         textWrap.append(videoTitle, meta, tagsRow);
+        if (item.video.videoId && !item.video.videoId.startsWith('test_notif_')) {
+          const cardActions = document.createElement('div');
+          cardActions.className = 'ytc-cn-card-actions';
+
+          const wlBtn = document.createElement('button');
+          wlBtn.type = 'button';
+          wlBtn.className = 'ytc-cn-action-btn';
+          wlBtn.textContent = '+ 後で見る';
+          wlBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (wlBtn.disabled) return;
+            wlBtn.disabled = true;
+            wlBtn.textContent = '追加中...';
+            chrome.runtime.sendMessage(
+              { type: 'KUBEDECK_ADD_TO_WATCH_LATER', videoId: item.video.videoId },
+              (res: { ok?: boolean } | undefined) => {
+                if (!chrome.runtime.lastError && res?.ok) {
+                  wlBtn.textContent = '✓ 追加済み';
+                  wlBtn.classList.add('is-done');
+                } else {
+                  wlBtn.disabled = false;
+                  wlBtn.textContent = '+ 後で見る';
+                  showDigestToast('「後で見る」への追加に失敗しました');
+                }
+              },
+            );
+          });
+
+          const qBtn = document.createElement('button');
+          qBtn.type = 'button';
+          qBtn.className = 'ytc-cn-action-btn';
+          qBtn.textContent = '+ キュー';
+          qBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            void appendVideoToDigestQueue({
+              videoId: item.video.videoId,
+              title: item.video.title,
+              channelName: item.video.channelName,
+              thumbnailUrl: item.video.thumbnailUrl,
+              watchUrl: item.video.watchUrl,
+              durationText: item.video.durationText ?? '',
+              publishedText: item.video.publishedText ?? '',
+            }).then(() => {
+              qBtn.textContent = '✓ 追加済み';
+              qBtn.classList.add('is-done');
+              showDigestToast('再生キューに追加しました');
+            });
+          });
+
+          cardActions.append(wlBtn, qBtn);
+          textWrap.appendChild(cardActions);
+        }
         row.append(dot, thumbWrap, textWrap);
         if (settings.quickAddPlaylistEnabled && item.video.videoId) {
           attachQuickAddButton(row, item.video.videoId, settings, () => {
@@ -722,6 +947,7 @@ async function checkRecentVideos(force = false): Promise<void> {
     if (latestSettings) {
       const matched = computeMatchedNotifications(latestSettings);
       dispatchPopupsForNewItems(latestSettings, matched);
+      maybeDispatchDigestNotification(latestSettings, matched);
     }
   } catch {
     // 取得失敗時は次回インターバルまたは手動更新で再試行する
@@ -768,23 +994,32 @@ export function applyCustomNotifications(
   const cn = settings.customNotifications;
   const isEnabled = cn.enabled && (cn.channelKeys.length > 0 || cn.keywords.length > 0);
 
-  if (isEnabled) {
-    if (checkIntervalTimer === null) {
-      checkIntervalTimer = window.setInterval(() => {
-        if (latestSettings?.customNotifications.enabled && !fetching) {
-          void checkRecentVideos(false);
-        }
-      }, CHECK_INTERVAL_MS);
+  if (!isEnabled) {
+    if (checkIntervalTimer !== null) {
+      window.clearInterval(checkIntervalTimer);
+      checkIntervalTimer = null;
     }
-    const menu = findNotificationMenuRenderer();
-    const panelJustOpened = Boolean(menu && isVisible(menu) && !document.getElementById(SECTION_ID));
-    const isStale = Date.now() - lastCheckedAt > CHECK_INTERVAL_MS;
-    if ((lastCheckedAt === 0 || isStale || panelJustOpened) && !fetching) {
-      void checkRecentVideos(false);
+    // OFF 時で未読バッジも残っていなければ DOM 探索をスキップして即リターン
+    if (document.querySelector(`.${BADGE_CLASS}`)) {
+      updateHeaderBadge(0);
     }
-  } else if (checkIntervalTimer !== null) {
-    window.clearInterval(checkIntervalTimer);
-    checkIntervalTimer = null;
+    return;
+  }
+
+  if (checkIntervalTimer === null) {
+    checkIntervalTimer = window.setInterval(() => {
+      if (latestSettings?.customNotifications.enabled && !fetching) {
+        void checkRecentVideos(false);
+      }
+    }, CHECK_INTERVAL_MS);
+  }
+  const menu = findNotificationMenuRenderer();
+  const panelJustOpened = Boolean(menu && isVisible(menu) && !document.getElementById(SECTION_ID));
+  const isStale = Date.now() - lastCheckedAt > CHECK_INTERVAL_MS;
+  if ((lastCheckedAt === 0 || isStale || panelJustOpened) && !fetching) {
+    void checkRecentVideos(false);
+  } else if (cn.digestEnabled) {
+    maybeDispatchDigestNotification(settings, computeMatchedNotifications(settings));
   }
 
   renderNow();

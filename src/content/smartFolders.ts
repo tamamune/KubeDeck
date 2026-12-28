@@ -1,6 +1,7 @@
 import { loadWatchStats } from '../shared/storage';
 import { TA_KEY_KEY } from '../shared/taTypes';
 import type { YtApiQuotaStatus } from '../background/trendingRankingService';
+import { ensureModalsCss } from './lazyStyles';
 import {
   ExtensionSettings,
   SmartFolderDefinition,
@@ -859,6 +860,7 @@ export function openSmartFolderEditorModal(
   updateSettings: (patch: Partial<ExtensionSettings>) => void,
   initialFolderId?: string,
 ): void {
+  ensureModalsCss();
   editorSettings = settings;
   editorUpdateCb = updateSettings;
   draftFolders = getEffectiveSmartFolders(settings).map((f) => ({

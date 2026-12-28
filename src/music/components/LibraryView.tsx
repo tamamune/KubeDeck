@@ -1,9 +1,16 @@
 import React from 'react';
-import { EyeOff, FolderPlus, Heart, Play } from 'lucide-react';
+import { EyeOff, Heart, Play } from 'lucide-react';
 import type { MusicTrack } from '../../shared/musicPlayerTypes';
+import type { MobileHandoffData } from '../services/driveSync';
+import { HandoffSection } from './HandoffSection';
 
 interface LibraryViewProps {
   favoriteTracks: MusicTrack[];
+  isAuthenticated: boolean;
+  handoff: MobileHandoffData | null;
+  handoffLoading: boolean;
+  handoffError: string | null;
+  onRefreshHandoff: () => void;
   onPlayPlaylist: (tracks: MusicTrack[], startIndex?: number) => void;
   onToggleFavorite: (track: MusicTrack) => void;
   onHideLibrary: () => void;
@@ -14,6 +21,11 @@ interface LibraryViewProps {
  */
 export const LibraryView: React.FC<LibraryViewProps> = ({
   favoriteTracks,
+  isAuthenticated,
+  handoff,
+  handoffLoading,
+  handoffError,
+  onRefreshHandoff,
   onPlayPlaylist,
   onToggleFavorite,
   onHideLibrary,
@@ -79,17 +91,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         )}
       </div>
 
-      <div className="kd-section-card is-placeholder">
-        <div className="kd-placeholder-row">
-          <FolderPlus size={20} />
-          <div>
-            <strong>カスタムライブラリ（今後追加予定）</strong>
-            <p className="kd-muted-text">
-              端末内音源や独自フォルダ管理などの機能はここから拡張予定です。使わない場合は右上の「非表示」または設定からタブを隠せます。
-            </p>
-          </div>
-        </div>
-      </div>
+      <HandoffSection
+        isAuthenticated={isAuthenticated}
+        loading={handoffLoading}
+        error={handoffError}
+        handoff={handoff}
+        onRefresh={onRefreshHandoff}
+        onPlayTracks={onPlayPlaylist}
+      />
     </section>
   );
 };

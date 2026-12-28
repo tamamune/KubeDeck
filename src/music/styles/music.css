@@ -933,3 +933,26 @@ input {
   color: var(--kd-accent-strong);
   font-weight: 700;
 }
+
+/* Phase 3-3: PC・モバイル引き継ぎセクション */
+.kd-handoff-group {
+  margin-top: 14px;
+}
+
+.kd-handoff-subhead {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0 0 8px;
+  opacity: 0.9;
+}
+
+.kd-handoff-link {
+  text-decoration: none;
+  color: inherit;
+}
+
+.kd-handoff-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}

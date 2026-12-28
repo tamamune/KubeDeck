@@ -9,6 +9,8 @@ import {
   SyncMessageRequest,
   SyncStatusSnapshot,
 } from '../../shared/syncTypes';
+import { ExtensionSettings } from '../../shared/types';
+import { buildBackupSection } from './backupSection';
 import {
   createCard,
   createCollapsibleCard,
@@ -18,6 +20,7 @@ import {
 } from './helpers';
 
 export interface DriveSyncTabDeps {
+  settings: ExtensionSettings;
   snapshot: SyncStatusSnapshot | null;
   busy: boolean;
   notice: { kind: 'success' | 'warning' | 'error'; text: string } | null;
@@ -27,6 +30,7 @@ export interface DriveSyncTabDeps {
   onChangeClientSecret: (val: string) => void;
   onRunAction: (request: SyncMessageRequest, successFallback?: string) => Promise<void>;
   onSetNotice: (notice: { kind: 'success' | 'warning' | 'error'; text: string } | null) => void;
+  onRerender: () => void;
 }
 
 function getStatusLabel(status: DriveSyncStatus): string {
@@ -306,5 +310,12 @@ export function buildDriveSyncTab(deps: DriveSyncTabDeps): HTMLElement {
   oauthBody.appendChild(redirectField);
 
   container.appendChild(oauthDetails);
+  container.appendChild(
+    buildBackupSection({
+      settings: deps.settings,
+      onSetNotice: deps.onSetNotice,
+      onRerender: deps.onRerender,
+    }),
+  );
   return container;
 }

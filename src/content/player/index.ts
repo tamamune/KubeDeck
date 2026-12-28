@@ -3,7 +3,12 @@ import { resetAudioEnhancer } from './audioEnhancer';
 import { onAutoPauseNavigateStart, updateAutoPauseOnOpen } from './autoPauseOnOpen';
 import { resetCustomEndscreen, updateCustomEndscreen } from './customEndscreen';
 import { resetDocumentPip, updateDocumentPip } from './documentPip';
+import { resetEndTimeDisplay, updateEndTimeDisplay } from './endTimeDisplay';
 import { resetFloatComments, updateFloatComments } from './floatComments';
+import {
+  resetKeyboardShortcuts,
+  updateKeyboardShortcuts,
+} from './keyboardShortcuts';
 import { resetMiniPlayer, updateMiniPlayer } from './miniPlayer';
 import {
   resetPlayerProfileManager,
@@ -42,7 +47,7 @@ export function applyPlayerFeatures(
   settings: ExtensionSettings,
   updateSettings: (patch: Partial<ExtensionSettings>) => void,
 ): void {
-  updateWatchReminders(settings.player);
+  updateWatchReminders(settings.player, settings.customNotifications);
 
   const videoId = getCurrentWatchVideoId();
   if (!videoId) {
@@ -50,6 +55,8 @@ export function applyPlayerFeatures(
       activeVideoId = '';
       resetTimestamps();
       resetFloatComments();
+      resetEndTimeDisplay();
+      resetKeyboardShortcuts();
       resetSubtitleAuto();
       resetCustomEndscreen();
       resetSponsorBlock();
@@ -80,6 +87,8 @@ export function applyPlayerFeatures(
   updateSponsorBlock(videoId, settings.player);
   updateMiniPlayer(videoId, settings.player);
   updateDocumentPip(videoId, settings, updateSettings);
+  updateEndTimeDisplay(videoId, settings.player);
+  updateKeyboardShortcuts(settings, updateSettings);
   updateWatchStatsTracker(videoId);
   updateResumeWatchManager(videoId, settings);
   updateAutoPauseOnOpen(videoId, settings.pauseVideoOnTabOpen);
@@ -94,6 +103,8 @@ export function onPlayerNavigateStart(): void {
   onAutoPauseNavigateStart();
   resetTimestamps();
   resetFloatComments();
+  resetEndTimeDisplay();
+  resetKeyboardShortcuts();
   resetSubtitleAuto();
   resetCustomEndscreen();
   resetSponsorBlock();

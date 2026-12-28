@@ -1,3 +1,4 @@
+import { ensureSubscriptionsHubCss } from './lazyStyles';
 import {
   applyPresetSubscriptionFolders,
   PRESET_SUBSCRIPTION_FOLDERS_VERSION,
@@ -1642,6 +1643,7 @@ export function isSubscriptionFoldersPageOpen(): boolean {
  * 登録チャンネルフォルダ管理ページを開く
  */
 export function openSubscriptionFoldersPage(options?: { fromHistory?: boolean }): void {
+  ensureSubscriptionsHubCss();
   closeFullSidebarToMini();
   window.dispatchEvent(new CustomEvent('ytc-close-folder-feed'));
   closePlaylistDeck();

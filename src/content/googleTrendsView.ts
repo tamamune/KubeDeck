@@ -1,3 +1,4 @@
+import { ensureModalsCss } from './lazyStyles';
 import type {
   RegionInterestEntry,
   TrendEntry,
@@ -1622,6 +1623,7 @@ function toggleTrendsModal(): void {
     closeTrendsModal();
     return;
   }
+  ensureModalsCss();
 
   if (!geoInitialized) {
     selectedGeo = latestSettings?.trends?.defaultGeo ?? 'JP';

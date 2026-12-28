@@ -47,6 +47,19 @@ export function formatTimestampDiff(diffMs: number): string {
 /**
  * Google Drive に保存する設定エンベロープ
  */
+/**
+ * PC・モバイル間引き継ぎ用の軽量キューアイテム
+ */
+export interface HandoffQueueItem {
+  videoId: string;
+  title: string;
+  channelName: string;
+  thumbnailUrl: string;
+  watchUrl: string;
+  durationText?: string;
+  completed?: boolean;
+}
+
 export interface DriveSyncEnvelope {
   /** スキーマバージョン（将来の互換性管理用） */
   schemaVersion: number;
@@ -66,6 +79,8 @@ export interface DriveSyncEnvelope {
   taSet?: TaSettings;
   /** 音楽自動登録の台帳・履歴（tf-ta-led） */
   taLed?: TaLedger;
+  /** PC・モバイル間引き継ぎ用の軽量キュー（未完了優先・最大30件） */
+  handoffQueue?: HandoffQueueItem[];
 }
 
 /**

@@ -70,6 +70,69 @@ export function buildChannelsNotifTab(ctx: SettingsTabContext): HTMLElement {
     ),
   );
 
+  // おやすみモード設定
+  notifCard.appendChild(
+    createToggleRow(
+      'おやすみモード（時間帯ミュート）',
+      '指定時間帯はポップアップや休憩割り込みを出さず、保留キューにためます。',
+      cn.quietHoursEnabled,
+      (quietHoursEnabled) =>
+        updateSettings({ customNotifications: { ...cn, quietHoursEnabled } }),
+    ),
+  );
+  if (cn.quietHoursEnabled) {
+    const qRow = el('div', 'ytc-modal-setting-row');
+    qRow.appendChild(el('span', 'ytc-modal-setting-label', 'おやすみ時間帯'));
+    const qControls = el('div', 'ytc-notif-time-row');
+    const qStart = document.createElement('input');
+    qStart.type = 'time';
+    qStart.className = 'ytc-modal-input';
+    qStart.value = cn.quietHoursStart;
+    qStart.addEventListener('change', () => {
+      if (qStart.value) {
+        updateSettings({ customNotifications: { ...cn, quietHoursStart: qStart.value } });
+      }
+    });
+    const qEnd = document.createElement('input');
+    qEnd.type = 'time';
+    qEnd.className = 'ytc-modal-input';
+    qEnd.value = cn.quietHoursEnd;
+    qEnd.addEventListener('change', () => {
+      if (qEnd.value) {
+        updateSettings({ customNotifications: { ...cn, quietHoursEnd: qEnd.value } });
+      }
+    });
+    qControls.append(qStart, el('span', '', '〜'), qEnd);
+    qRow.appendChild(qControls);
+    notifCard.appendChild(qRow);
+  }
+
+  // ダイジェスト（まとめ）通知設定
+  notifCard.appendChild(
+    createToggleRow(
+      'まとめ通知（ダイジェスト）',
+      '指定時刻以降に1日1回、未読通知・保留リマインダーをまとめて表示します。',
+      cn.digestEnabled,
+      (digestEnabled) =>
+        updateSettings({ customNotifications: { ...cn, digestEnabled } }),
+    ),
+  );
+  if (cn.digestEnabled) {
+    const dRow = el('div', 'ytc-modal-setting-row');
+    dRow.appendChild(el('span', 'ytc-modal-setting-label', 'まとめ通知の時刻'));
+    const dInput = document.createElement('input');
+    dInput.type = 'time';
+    dInput.className = 'ytc-modal-input';
+    dInput.value = cn.digestTime;
+    dInput.addEventListener('change', () => {
+      if (dInput.value) {
+        updateSettings({ customNotifications: { ...cn, digestTime: dInput.value } });
+      }
+    });
+    dRow.appendChild(dInput);
+    notifCard.appendChild(dRow);
+  }
+
   // 通知テストボタン
   const testRow = el('div', 'ytc-modal-setting-row');
   const testInfo = el('div', 'ytc-modal-setting-info');

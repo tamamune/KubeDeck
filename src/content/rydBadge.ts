@@ -354,7 +354,39 @@ function clearAllRydBadges(): void {
 }
 
 /**
- * RYD オン/オフ設定を更新し、画面のバッジを再適用する
+ * DOM 監視（MutationObserver）を開始する
+ */
+function startRydObserver(): void {
+  if (rydObserver) return;
+  const observeTarget = document.getElementById('main') ?? document.body;
+  if (!observeTarget) return;
+
+  rydObserver = new MutationObserver((mutations) => {
+    if (!rydOn) return;
+    const hasAdded = mutations.some((m) => m.addedNodes.length > 0);
+    if (hasAdded) {
+      scheduleRydScan();
+    }
+  });
+  rydObserver.observe(observeTarget, { childList: true, subtree: true });
+}
+
+/**
+ * DOM 監視（MutationObserver）と保留中タイマーを完全に停止する
+ */
+function stopRydObserver(): void {
+  if (rydScanTimer !== null) {
+    window.clearTimeout(rydScanTimer);
+    rydScanTimer = null;
+  }
+  if (rydObserver) {
+    rydObserver.disconnect();
+    rydObserver = null;
+  }
+}
+
+/**
+ * RYD オン/オフ設定を更新し、監視状態と画面のバッジを再適用する
  */
 export function setRydEnabled(enabled: boolean): void {
   rydOn = enabled;
@@ -365,7 +397,10 @@ export function setRydEnabled(enabled: boolean): void {
   }
   clearAllRydBadges();
   if (rydOn) {
+    startRydObserver();
     rydScan();
+  } else {
+    stopRydObserver();
   }
 }
 
@@ -385,6 +420,7 @@ function scheduleRydScan(): void {
 
 /**
  * Return YouTube Dislike 低評価率バッジ機能を初期化する
+ * OFF の場合は MutationObserver・初回スキャンを起動しない
  */
 export function initRydBadges(): void {
   if (rydInitialized) return;
@@ -399,25 +435,15 @@ export function initRydBadges(): void {
     setRydEnabled(target.value !== 'off');
   });
 
-  // 初回スキャン遅延（500ms）
-  window.setTimeout(() => {
-    rydScan();
-  }, RYD_INITIAL_DELAY_MS);
-
-  // DOM 監視（150ms デバウンス）
-  const observeTarget = document.getElementById('main') ?? document.body;
-  if (observeTarget) {
-    rydObserver = new MutationObserver((mutations) => {
-      if (!rydOn) return;
-      const hasAdded = mutations.some((m) => m.addedNodes.length > 0);
-      if (hasAdded) {
-        scheduleRydScan();
-      }
-    });
-    rydObserver.observe(observeTarget, { childList: true, subtree: true });
+  if (rydOn) {
+    // 初回スキャン遅延（500ms）
+    window.setTimeout(() => {
+      if (rydOn) rydScan();
+    }, RYD_INITIAL_DELAY_MS);
+    startRydObserver();
   }
 
   window.addEventListener('yt-navigate-finish', () => {
-    scheduleRydScan();
+    if (rydOn) scheduleRydScan();
   });
 }

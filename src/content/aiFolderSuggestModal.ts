@@ -1,5 +1,6 @@
 import type { AiSuggestFolderResult } from '../background/aiSuggestService';
 import { ExtensionSettings, SubscriptionFolder } from '../shared/types';
+import { ensureModalsCss } from './lazyStyles';
 import { openSettingsModal } from './settingsModal';
 import {
   ChannelPreviewItem,
@@ -585,6 +586,7 @@ export function openAiFolderSuggestModal(
   settings: ExtensionSettings,
   updateSettings: (patch: Partial<ExtensionSettings>) => void,
 ): void {
+  ensureModalsCss();
   allChannels = channels;
   latestSettings = settings;
   latestUpdateCallback = updateSettings;

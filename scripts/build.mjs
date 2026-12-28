@@ -6,14 +6,13 @@ import { writeAllIcons } from './generate-icons.mjs';
 const rootDir = process.cwd();
 const distDir = path.resolve(rootDir, 'dist');
 
+// 04-subscriptions-hub.css と 06-modals.css は通常視聴時の負荷削減のため src/content/lazyStyles.ts から遅延注入する
 const CONTENT_CSS_FILES = [
   '00-tokens.css',
   '01-grid-and-tagbar.css',
   '02-sidebar-and-menus.css',
   '03-playlists-and-thumbs.css',
-  '04-subscriptions-hub.css',
   '05-player.css',
-  '06-modals.css',
   '07-music-dock.css',
 ];
 

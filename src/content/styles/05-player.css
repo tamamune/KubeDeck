@@ -1444,3 +1444,21 @@ html[dark] .ytc-wfp-checkbox.is-checked {
   background: #1d4ed8;
 }
 
+/* Phase 3-2: 終了予定時刻（時計ベース）バッジ */
+.ytc-end-time-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 0 6px;
+  height: 20px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #f1f1f1;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  align-self: center;
+  pointer-events: none;
+}
+

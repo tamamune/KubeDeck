@@ -1,3 +1,5 @@
+import { querySelectorWithFallback } from '../selectors';
+
 /** タイムスタンプ／チャプターの1項目 */
 export interface PlayerTimestampItem {
   /** 秒数 */
@@ -121,14 +123,18 @@ export function parseTimeTextToSeconds(text: string): number | null {
 
 /** YouTube の視聴ページ上の #movie_player と <video> を取得する */
 export function getMoviePlayer(): HTMLElement | null {
-  return document.getElementById('movie_player');
+  return querySelectorWithFallback<HTMLElement>('playerContainer', document, { silent: true });
 }
 
 export function getMainVideo(): HTMLVideoElement | null {
   const player = getMoviePlayer();
-  const inPlayer = player?.querySelector<HTMLVideoElement>('video.html5-main-video');
-  if (inPlayer) return inPlayer;
-  return document.querySelector<HTMLVideoElement>('video.html5-main-video');
+  if (player) {
+    const inPlayer = querySelectorWithFallback<HTMLVideoElement>('videoElement', player, {
+      silent: true,
+    });
+    if (inPlayer) return inPlayer;
+  }
+  return querySelectorWithFallback<HTMLVideoElement>('videoElement', document, { silent: true });
 }
 
 export function isAdCurrentlyPlaying(): boolean {

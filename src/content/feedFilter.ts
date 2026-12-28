@@ -317,8 +317,30 @@ export function shouldHideVideoItem(
 
   // 視聴済み（スマートフォルダで unwatchedOnly が有効な場合は既に判定済み）
   if (!sfParams?.unwatchedOnly && filter.hideWatched && meta.isWatched) return true;
+  if (meta.videoId && filter.hiddenVideoIds?.includes(meta.videoId)) return true;
+  if (
+    !sfParams?.unwatchedOnly &&
+    filter.hideWatched &&
+    meta.videoId &&
+    filter.markedWatchedVideoIds?.includes(meta.videoId)
+  ) {
+    return true;
+  }
   if (filter.hideMixes && meta.isMix) return true;
   if (filter.hideMembersOnly && meta.isMembersOnly) return true;
+
+  // 期限付き一時ミュート（チャンネル / キーワード）
+  if (filter.temporaryMutes && filter.temporaryMutes.length > 0) {
+    const now = Date.now();
+    const titleLower = meta.title ? meta.title.toLowerCase() : '';
+    const channelLower = meta.channel ? meta.channel.toLowerCase() : '';
+    for (const m of filter.temporaryMutes) {
+      if (!m || m.expiresAt <= now || !m.value) continue;
+      const needle = m.value.toLowerCase();
+      if (m.kind === 'channel' && channelLower && channelLower.includes(needle)) return true;
+      if (m.kind === 'keyword' && titleLower && titleLower.includes(needle)) return true;
+    }
+  }
 
   // ライブ配信（スマートフォルダで excludeLive が有効な場合はスマートフォルダ側を優先）
   if (!sfParams?.excludeLive) {

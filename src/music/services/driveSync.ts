@@ -6,8 +6,9 @@ import {
   DRIVE_SYNC_FILE_NAME,
   DRIVE_SYNC_SCHEMA_VERSION,
   type DriveSyncEnvelope,
+  type HandoffQueueItem,
 } from '../../shared/syncTypes';
-import { DEFAULT_SETTINGS } from '../../shared/types';
+import { DEFAULT_SETTINGS, type ResumeWatchEntry } from '../../shared/types';
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
@@ -201,4 +202,37 @@ export async function pushMusicSettingsToDrive(
 
   const created = (await res.json()) as { id: string };
   return { updatedAt, fileId: created.id };
+}
+
+/** PC・モバイル間引き継ぎデータ */
+export interface MobileHandoffData {
+  resumeWatchList: ResumeWatchEntry[];
+  handoffQueue: HandoffQueueItem[];
+  updatedAt: number;
+}
+
+/**
+ * Google Drive の kubedeck-settings.json から PC 側の「続きから再生」と「引き継ぎキュー」を読み込む
+ */
+export async function pullHandoffFromDrive(token: string): Promise<MobileHandoffData | null> {
+  const meta = await findKubeDeckSettingsFile(token);
+  if (!meta) return null;
+
+  const rawEnvelope = await downloadRawEnvelope(token, meta.id);
+  const resumeWatchList = Array.isArray(rawEnvelope.resumeWatchList)
+    ? (rawEnvelope.resumeWatchList as ResumeWatchEntry[]).filter(
+        (e) => e && typeof e.videoId === 'string' && e.videoId.trim().length > 0,
+      )
+    : [];
+  const handoffQueue = Array.isArray(rawEnvelope.handoffQueue)
+    ? (rawEnvelope.handoffQueue as HandoffQueueItem[]).filter(
+        (e) => e && typeof e.videoId === 'string' && e.videoId.trim().length > 0,
+      )
+    : [];
+
+  return {
+    resumeWatchList,
+    handoffQueue,
+    updatedAt: typeof rawEnvelope.updatedAt === 'number' ? rawEnvelope.updatedAt : Date.now(),
+  };
 }

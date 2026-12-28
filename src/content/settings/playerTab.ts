@@ -17,6 +17,7 @@ import {
   SettingsTabContext,
 } from './helpers';
 import { buildPlayerProfilesSection } from './playerProfilesSection';
+import { buildShortcutsSection } from './shortcutsSection';
 
 export interface PlayerTabState {
   playlists: PlaylistSummary[] | null;
@@ -47,6 +48,14 @@ export function buildPlayerTab(
       '動画上にコメントを半透明で自動スクロール表示します。',
       p.floatComments.enabled,
       (enabled) => updatePlayer({ floatComments: { ...p.floatComments, enabled } }),
+    ),
+  );
+  commCard.appendChild(
+    createToggleRow(
+      '終了予定時刻（時計ベース）を表示',
+      '現在の再生速度で視聴した場合の終了予定時刻（例: 終了 18:42）をコントロール横に表示します。',
+      p.showEndTimeDisplay,
+      (showEndTimeDisplay) => updatePlayer({ showEndTimeDisplay }),
     ),
   );
   if (p.floatComments.enabled) {
@@ -422,6 +431,9 @@ export function buildPlayerTab(
   if (profilesSection) {
     container.appendChild(profilesSection);
   }
+
+  // 7. キーボードショートカット統合管理
+  container.appendChild(buildShortcutsSection(ctx));
 
   return container;
 }

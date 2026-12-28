@@ -1,8 +1,10 @@
+import { createRollbackSnapshot } from './backupService';
 import {
   DRIVE_SYNC_SCHEMA_VERSION,
   DriveSyncConfigPatch,
   DriveSyncEnvelope,
   DriveSyncState,
+  HandoffQueueItem,
   hasTimestampConflict,
   SyncMessageResponse,
   SyncStatusSnapshot,
@@ -37,6 +39,65 @@ import {
   withValidToken,
 } from './googleAuthClient';
 import { loadTaLedger, loadTaSettings, saveTaLedger, saveTaSettings } from './taService';
+
+const ACTIVE_DIGEST_QUEUE_KEY = 'ytc_active_digest_queue';
+
+async function loadHandoffQueueForSync(): Promise<HandoffQueueItem[]> {
+  try {
+    const data = await chrome.storage.local.get(ACTIVE_DIGEST_QUEUE_KEY);
+    const raw = data[ACTIVE_DIGEST_QUEUE_KEY] as { items?: unknown } | undefined;
+    if (!raw || !Array.isArray(raw.items)) return [];
+    const items: HandoffQueueItem[] = [];
+    for (const item of raw.items) {
+      if (!item || typeof item !== 'object') continue;
+      const it = item as Record<string, unknown>;
+      const videoId = typeof it.videoId === 'string' ? it.videoId.trim() : '';
+      if (!videoId) continue;
+      items.push({
+        videoId,
+        title: typeof it.title === 'string' ? it.title : '',
+        channelName: typeof it.channelName === 'string' ? it.channelName : '',
+        thumbnailUrl: typeof it.thumbnailUrl === 'string' ? it.thumbnailUrl : '',
+        watchUrl: typeof it.watchUrl === 'string' ? it.watchUrl : `https://www.youtube.com/watch?v=${videoId}`,
+        durationText: typeof it.durationText === 'string' ? it.durationText : undefined,
+        completed: Boolean(it.completed),
+      });
+    }
+    // 未完了を優先し最大30件を同期対象にする
+    const pending = items.filter((i) => !i.completed);
+    const done = items.filter((i) => i.completed);
+    return [...pending, ...done].slice(0, 30);
+  } catch {
+    return [];
+  }
+}
+
+async function restoreHandoffQueueIfEmpty(incoming: HandoffQueueItem[] | undefined): Promise<void> {
+  if (!Array.isArray(incoming) || incoming.length === 0) return;
+  try {
+    const existing = await chrome.storage.local.get(ACTIVE_DIGEST_QUEUE_KEY);
+    const cur = existing[ACTIVE_DIGEST_QUEUE_KEY] as { items?: unknown } | undefined;
+    if (cur && Array.isArray(cur.items) && cur.items.length > 0) return;
+    await chrome.storage.local.set({
+      [ACTIVE_DIGEST_QUEUE_KEY]: {
+        name: '引き継ぎキュー',
+        createdAt: Date.now(),
+        items: incoming.map((it) => ({
+          videoId: it.videoId,
+          title: it.title,
+          channelName: it.channelName,
+          thumbnailUrl: it.thumbnailUrl,
+          watchUrl: it.watchUrl,
+          durationText: it.durationText ?? '',
+          publishedText: '',
+          completed: Boolean(it.completed),
+        })),
+      },
+    });
+  } catch {
+    // 復元失敗時は同期全体を止めない
+  }
+}
 import {
   downloadSettingsFile,
   DriveApiError,
@@ -177,16 +238,20 @@ export async function pushToDrive(interactive = true): Promise<SyncMessageRespon
       updatedAt: currentState.localUpdatedAt > 0 ? currentState.localUpdatedAt : now,
       settings: stripLocalSecretsForSync(settings),
     };
-    const [resumeWatchList, resumeCompletedVideoIds, taSet, taLed] = await Promise.all([
+    const [resumeWatchList, resumeCompletedVideoIds, taSet, taLed, handoffQueue] = await Promise.all([
       loadResumeWatchList(settings.player.resumeWatch.maxEntries),
       loadResumeCompletedVideoIds(),
       loadTaSettings(),
       loadTaLedger(),
+      loadHandoffQueueForSync(),
     ]);
     envelope.resumeWatchList = resumeWatchList;
     envelope.resumeCompletedVideoIds = resumeCompletedVideoIds;
     envelope.taSet = taSet;
     envelope.taLed = taLed;
+    if (handoffQueue.length > 0) {
+      envelope.handoffQueue = handoffQueue;
+    }
     if (currentState.syncWatchStats) {
       const stats = await loadWatchStats();
       envelope.watchStats = filterRecentWatchStats(stats, 12);
@@ -281,6 +346,12 @@ export async function pullFromDrive(interactive = true): Promise<SyncMessageResp
 
     isApplyingRemote = true;
     try {
+      // 上書き前に直前世代のロールバックスナップショットを自動退避
+      try {
+        await createRollbackSnapshot('drive-pull');
+      } catch {
+        // スナップショット保存失敗時も同期自体は継続する
+      }
       const localSettings = await loadSettings();
       await saveSettings(
         restoreLocalSecretsAfterSync(result.envelope.settings, localSettings),
@@ -313,6 +384,9 @@ export async function pullFromDrive(interactive = true): Promise<SyncMessageResp
       }
       if (result.envelope.taLed) {
         await saveTaLedger(result.envelope.taLed);
+      }
+      if (result.envelope.handoffQueue) {
+        await restoreHandoffQueueIfEmpty(result.envelope.handoffQueue);
       }
     } finally {
       // storage.onChanged イベントが非同期に届く可能性を考慮して少し遅らせて解除する
@@ -493,6 +567,11 @@ export async function syncNow(interactive = true): Promise<SyncMessageResponse> 
     if (remoteUpdatedAt > localUpdatedAt) {
       isApplyingRemote = true;
       try {
+        try {
+          await createRollbackSnapshot('drive-pull');
+        } catch {
+          // スナップショット保存失敗時も同期自体は継続する
+        }
         const localSettings = await loadSettings();
         await saveSettings(
           restoreLocalSecretsAfterSync(remote.envelope.settings, localSettings),
@@ -525,6 +604,9 @@ export async function syncNow(interactive = true): Promise<SyncMessageResponse> 
         }
         if (remote.envelope.taLed) {
           await saveTaLedger(remote.envelope.taLed);
+        }
+        if (remote.envelope.handoffQueue) {
+          await restoreHandoffQueueIfEmpty(remote.envelope.handoffQueue);
         }
       } finally {
         setTimeout(() => {

@@ -18,7 +18,12 @@ import { useMusicQueue } from './hooks/useMusicQueue';
 import { useMusicSettings } from './hooks/useMusicSettings';
 import { useYouTubePlayer } from './hooks/useYouTubePlayer';
 import {
+  pullHandoffFromDrive,
+  type MobileHandoffData,
+} from './services/driveSync';
+import {
   clearAuthTokens,
+  getValidAccessToken,
   handleOAuthCallbackIfPresent,
   loadAuthState,
   startGoogleLogin,
@@ -35,8 +40,36 @@ export const App: React.FC = () => {
   const [authError, setAuthError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>('player');
   const [autoPlayArmed, setAutoPlayArmed] = useState(false);
+  const [handoff, setHandoff] = useState<MobileHandoffData | null>(null);
+  const [handoffLoading, setHandoffLoading] = useState(false);
+  const [handoffError, setHandoffError] = useState<string | null>(null);
 
   const isAuthenticated = Boolean(auth.accessToken || auth.refreshToken);
+
+  const refreshHandoff = useCallback(async () => {
+    if (!isAuthenticated) return;
+    setHandoffLoading(true);
+    setHandoffError(null);
+    try {
+      const token = await getValidAccessToken();
+      if (!token) {
+        setHandoffError('認証トークンの取得に失敗しました。再ログインしてください。');
+        return;
+      }
+      const data = await pullHandoffFromDrive(token);
+      setHandoff(data);
+    } catch (err) {
+      setHandoffError(err instanceof Error ? err.message : '引き継ぎデータの取得に失敗しました。');
+    } finally {
+      setHandoffLoading(false);
+    }
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (activeTab === 'library' && isAuthenticated && !handoff && !handoffLoading) {
+      void refreshHandoff();
+    }
+  }, [activeTab, isAuthenticated, handoff, handoffLoading, refreshHandoff]);
 
   const {
     settings,
@@ -210,6 +243,11 @@ export const App: React.FC = () => {
         {activeTab === 'library' && settings.showLibrary && (
           <LibraryView
             favoriteTracks={settings.favoriteTracks}
+            isAuthenticated={isAuthenticated}
+            handoff={handoff}
+            handoffLoading={handoffLoading}
+            handoffError={handoffError}
+            onRefreshHandoff={() => void refreshHandoff()}
             onPlayPlaylist={(tracks, startIndex) => handlePlayPlaylist(tracks, startIndex, false)}
             onToggleFavorite={toggleFavorite}
             onHideLibrary={() => updateSettings({ showLibrary: false })}

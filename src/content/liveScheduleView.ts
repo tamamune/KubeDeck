@@ -1,4 +1,5 @@
 import { ExtensionSettings, SubscriptionFolder } from '../shared/types';
+import { ensureSubscriptionsHubCss } from './lazyStyles';
 import {
   fetchSubscriptionLiveAndUpcoming,
   SubscriptionVideoItem,
@@ -361,6 +362,7 @@ export function renderLiveScheduleView(
   settings: ExtensionSettings,
   onDataUpdated?: () => void,
 ): void {
+  ensureSubscriptionsHubCss();
   currentContainer = container;
   latestSettingsRef = settings;
   if (onDataUpdated) {

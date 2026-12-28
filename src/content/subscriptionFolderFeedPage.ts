@@ -1,6 +1,7 @@
 import { PRESET_CHANNEL_NAMES } from '../shared/presetFolderChannels';
 import { ExtensionSettings, SubscriptionFolder } from '../shared/types';
 import { applyDummyThumbnails } from './dummyThumbnails';
+import { ensureSubscriptionsHubCss } from './lazyStyles';
 import {
   CUSTOM_VIEW_RESTORE_EVENT,
   CustomViewHistoryState,
@@ -787,6 +788,7 @@ export function openSubscriptionFolderFeedPage(
   view: FolderFeedView,
   options?: { fromHistory?: boolean },
 ): void {
+  ensureSubscriptionsHubCss();
   dispatchTerminatePreview();
   closePlaylistDeck();
   closeSubscriptionFoldersPage();

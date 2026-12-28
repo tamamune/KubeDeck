@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS } from '../shared/types';
+import { DEFAULT_SETTINGS, StorageGcRetentionDays } from '../shared/types';
 import { PENDING_RELOAD_TAB_KEY, SETTINGS_STORAGE_KEY } from '../shared/storage';
 import { SyncMessageRequest, SyncMessageResponse } from '../shared/syncTypes';
 import {
@@ -17,6 +17,21 @@ import {
   syncNow,
   updateSyncConfig,
 } from './driveSyncService';
+import {
+  exportLocalBackup,
+  getRollbackSnapshotMeta,
+  importLocalBackup,
+  rollbackFromSnapshot,
+} from './backupService';
+import { getAuthHealthInfo } from './googleAuthClient';
+import { YTA } from './ytapi';
+import {
+  ensureStorageGcAlarm,
+  getStorageHealthReport,
+  runStorageGc,
+  runStorageGcIfDue,
+  STORAGE_GC_ALARM_NAME,
+} from './storageGcService';
 import { TA_ALARM_NAME } from '../shared/taTypes';
 import {
   checkAndRunTaIfDue,
@@ -95,10 +110,11 @@ async function reloadPendingTabIfNeeded(): Promise<void> {
   }
 }
 
-// Service Worker起動時に待機中のタブ再読み込み・既存YouTubeタブへのズーム適用・Drive同期初期化を実行
+// Service Worker起動時に待機中のタブ再読み込み・既存YouTubeタブへのズーム適用・Drive同期初期化・GC確認を実行
 void reloadPendingTabIfNeeded();
 void applyZoomToExistingYouTubeTabs();
 initializeDriveSync();
+void runStorageGcIfDue();
 
 /**
  * 同期関連メッセージを処理する
@@ -273,10 +289,14 @@ async function removeLiveReminderAlarm(videoId: string): Promise<{ ok: boolean }
   return { ok: true };
 }
 
-// ライブ開始5分前アラーム／音楽自動登録アラーム発火時の処理
+// ライブ開始5分前アラーム／音楽自動登録アラーム／ストレージGCアラーム発火時の処理
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === TA_ALARM_NAME) {
     void checkAndRunTaIfDue();
+    return;
+  }
+  if (alarm.name === STORAGE_GC_ALARM_NAME) {
+    void runStorageGc();
     return;
   }
   if (!alarm.name.startsWith(LIVE_REMINDER_ALARM_PREFIX)) return;
@@ -577,6 +597,121 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
     return true;
   }
 
+  // ヘルスチェック：ストレージ使用量・同期状態・トークンメタ情報取得
+  if (type === 'KUBEDECK_HEALTH_GET_REPORT') {
+    void (async () => {
+      try {
+        const [storage, syncSnapshot] = await Promise.all([
+          getStorageHealthReport(),
+          getSyncStatusSnapshot(),
+        ]);
+        const auth = await getAuthHealthInfo(syncSnapshot.state.customClientId);
+        sendResponse({
+          ok: true,
+          storage,
+          auth,
+          sync: {
+            status: syncSnapshot.state.status,
+            lastSyncedAt: syncSnapshot.state.lastSyncedAt,
+            localUpdatedAt: syncSnapshot.state.localUpdatedAt,
+            remoteUpdatedAt: syncSnapshot.state.remoteUpdatedAt,
+            lastError: syncSnapshot.state.lastError,
+            hasManifestOAuth: syncSnapshot.hasManifestOAuth,
+            hasCustomClientId: syncSnapshot.state.customClientId.trim().length > 0,
+            autoSyncEnabled: syncSnapshot.state.autoSync,
+          },
+        });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : 'ヘルスチェック情報の取得に失敗しました。',
+        });
+      }
+    })();
+    return true;
+  }
+
+  // ストレージ自動クリーンアップ（GC）手動実行
+  if (type === 'KUBEDECK_STORAGE_GC_RUN') {
+    const req = message as { retentionDays?: StorageGcRetentionDays };
+    void runStorageGc(req.retentionDays)
+      .then((result) => sendResponse({ ok: true, result }))
+      .catch((err: unknown) => {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : 'ストレージクリーンアップに失敗しました。',
+        });
+      });
+    return true;
+  }
+
+  // バックアップ：ローカル JSON エクスポート
+  if (type === 'KUBEDECK_BACKUP_EXPORT') {
+    void exportLocalBackup()
+      .then((envelope) => sendResponse({ ok: true, envelope }))
+      .catch((err: unknown) => {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : 'バックアップのエクスポートに失敗しました。',
+        });
+      });
+    return true;
+  }
+
+  // バックアップ：ローカル JSON インポート（直前世代を自動退避）
+  if (type === 'KUBEDECK_BACKUP_IMPORT') {
+    const req = message as { payload?: unknown };
+    void importLocalBackup(req.payload)
+      .then((res) => sendResponse(res))
+      .catch((err: unknown) => {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : 'バックアップのインポートに失敗しました。',
+        });
+      });
+    return true;
+  }
+
+  // バックアップ：ロールバック用スナップショットのメタ情報取得
+  if (type === 'KUBEDECK_BACKUP_GET_SNAPSHOT') {
+    void getRollbackSnapshotMeta()
+      .then((meta) => sendResponse({ ok: true, meta }))
+      .catch(() => sendResponse({ ok: false, meta: null }));
+    return true;
+  }
+
+  // バックアップ：直前世代スナップショットからロールバック
+  if (type === 'KUBEDECK_BACKUP_ROLLBACK') {
+    void rollbackFromSnapshot()
+      .then((res) => sendResponse(res))
+      .catch((err: unknown) => {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : 'ロールバックに失敗しました。',
+        });
+      });
+    return true;
+  }
+
+  // 通知カード用：「後で見る（WL）」へのワンクリック追加
+  if (type === 'KUBEDECK_ADD_TO_WATCH_LATER') {
+    const req = message as { videoId?: string };
+    const videoId = typeof req.videoId === 'string' ? req.videoId.trim() : '';
+    if (!videoId) {
+      sendResponse({ ok: false, error: '動画IDが指定されていません。' });
+      return false;
+    }
+    void YTA.addVideo('WL', videoId)
+      .then(() => sendResponse({ ok: true }))
+      .catch((err: unknown) => {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : '「後で見る」への追加に失敗しました。',
+        });
+      });
+    return true;
+  }
+
   // 就寝時間リマインダー用：現在のタブを閉じる
   if (type === 'KUBEDECK_CLOSE_CURRENT_TAB') {
     const tabId = sender.tab?.id;
@@ -605,10 +740,13 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
 
 // 初回インストール時にデフォルト設定を保存し、既存YouTubeタブへ80%ズームを適用
 ensureTaAlarm();
+ensureStorageGcAlarm();
 
 chrome.runtime.onStartup.addListener(() => {
   ensureTaAlarm();
+  ensureStorageGcAlarm();
   scheduleTaStartupCheck();
+  void runStorageGcIfDue();
 });
 
 chrome.runtime.onInstalled.addListener(async () => {
@@ -617,6 +755,7 @@ chrome.runtime.onInstalled.addListener(async () => {
     await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: DEFAULT_SETTINGS });
   }
   ensureTaAlarm();
+  ensureStorageGcAlarm();
   await applyZoomToExistingYouTubeTabs();
 });
 

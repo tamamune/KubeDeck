@@ -20,6 +20,7 @@ import {
   SubscriptionVideoItem,
 } from './subscriptionsFetcher';
 import { applyThumbnailEnhancements } from './thumbnailEnhancements';
+import { rydScan } from './rydBadge';
 
 export type FolderFeedView =
   | { kind: 'all' }
@@ -629,6 +630,7 @@ function renderPage(): void {
     applyDummyThumbnails(true);
   }
   applyThumbnailEnhancements(latestSettings, undefined, page);
+  rydScan();
 }
 
 /**

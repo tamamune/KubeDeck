@@ -266,7 +266,10 @@ export const DesktopMiniPlayer: React.FC<DesktopMiniPlayerProps> = ({
             <button
               type="button"
               className="kd-dmini-icon-btn"
-              onClick={prevTrack}
+              onClick={() => {
+                setAutoPlayArmed(true);
+                prevTrack();
+              }}
               disabled={!currentTrack}
               aria-label="前の曲"
               title="前の曲"
@@ -276,7 +279,10 @@ export const DesktopMiniPlayer: React.FC<DesktopMiniPlayerProps> = ({
             <button
               type="button"
               className="kd-dmini-play-btn"
-              onClick={player.togglePlay}
+              onClick={() => {
+                if (!player.isPlaying) setAutoPlayArmed(true);
+                player.togglePlay();
+              }}
               disabled={!currentTrack}
               aria-label={player.isPlaying ? '一時停止' : '再生'}
               title={player.isPlaying ? '一時停止' : '再生'}

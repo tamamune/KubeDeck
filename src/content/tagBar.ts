@@ -269,31 +269,6 @@ function renderSmartPopoverContent(popover: HTMLElement): void {
   const activeId = latestState.feedFilter.activeSmartFolderId;
   const enabledFolders = latestState.smartFolders.filter((f) => f.enabled);
 
-  // 先頭：「すべて（解除）」
-  const allItem = document.createElement('button');
-  allItem.type = 'button';
-  allItem.className = `ytc-smart-menu-item${!activeId ? ' is-active' : ''}`;
-  allItem.setAttribute('role', 'menuitemradio');
-  allItem.setAttribute('aria-checked', String(!activeId));
-  const allCheck = document.createElement('span');
-  allCheck.className = 'ytc-smart-menu-check';
-  allCheck.textContent = !activeId ? '✓' : '';
-  const allLabel = document.createElement('span');
-  allLabel.className = 'ytc-smart-menu-label';
-  allLabel.textContent = 'すべて（解除）';
-  allItem.append(allCheck, allLabel);
-  allItem.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    latestCallbacks?.onSelectSmartFolder(null);
-    closeSmartFolderPopover();
-  });
-  list.appendChild(allItem);
-
-  const divider = document.createElement('div');
-  divider.className = 'ytc-smart-menu-divider';
-  list.appendChild(divider);
-
   if (enabledFolders.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'ytc-smart-menu-empty';
@@ -1057,6 +1032,27 @@ function renderSmartBar(smartBar: HTMLElement, state: TagBarState): void {
     smartBar.appendChild(triggerBtn);
   }
 
+  let clearBtn = smartBar.querySelector<HTMLButtonElement>(':scope > .ytc-smart-clear-btn');
+  if (!clearBtn) {
+    clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'ytc-smart-clear-btn';
+    clearBtn.textContent = 'すべて解除';
+    clearBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      latestCallbacks?.onSelectSmartFolder(null);
+      closeSmartFolderPopover();
+    });
+    smartBar.appendChild(clearBtn);
+  }
+
+  clearBtn.disabled = !activeFolder;
+  clearBtn.classList.toggle('is-active', Boolean(activeFolder));
+  clearBtn.title = activeFolder
+    ? 'スマートフォルダの絞り込みを解除してすべて表示'
+    : 'スマートフォルダは未適用です';
+
   const labelEl = triggerBtn.querySelector<HTMLElement>('.ytc-smart-trigger-label');
   if (labelEl) {
     labelEl.textContent = activeFolder
@@ -1103,6 +1099,9 @@ function ensureToolsBar(
         <div class="ytc-tool-group">
           <button type="button" class="ytc-tool-filter-btn" data-ytc-tool="filter-toggle" aria-haspopup="dialog" aria-expanded="false">表示・フィルタ</button>
         </div>
+        <div class="ytc-tool-group">
+          <button type="button" class="ytc-tool-reload-btn" data-ytc-tool="page-reload" title="ページを再読み込み" aria-label="ページを再読み込み">↻ 更新</button>
+        </div>
       </div>
     `;
 
@@ -1115,9 +1114,16 @@ function ensureToolsBar(
 
     tools.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-ytc-tool]');
-      if (!btn || !latestCallbacks) return;
+      if (!btn) return;
       e.preventDefault();
       e.stopPropagation();
+
+      if (btn.dataset.ytcTool === 'page-reload') {
+        window.location.reload();
+        return;
+      }
+
+      if (!latestCallbacks) return;
 
       if (btn.dataset.ytcTool === 'filter-toggle') {
         if (activePopover && activePopoverAnchor === btn && isPopoverCurrentlyOpen()) {

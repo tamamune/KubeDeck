@@ -14,6 +14,8 @@
     "http://127.0.0.1/*",
     "https://generativelanguage.googleapis.com/*",
     "https://trends.google.com/*",
+    "https://news.google.com/*",
+    "https://www.bing.com/*",
     "https://youtube-trending.info/*",
     "https://returnyoutubedislikeapi.com/*"
   ],

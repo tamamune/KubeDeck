@@ -255,6 +255,12 @@ export const SYNCABLE_SETTINGS_CATALOG: SyncCatalogItem[] = [
     description:
       'よく見るチャンネルや未視聴の長尺動画などを自動集計する動的フォルダの定義一覧です（視聴中リスト・完了状態も安全マージ同期）。',
   },
+  {
+    key: 'trends',
+    label: 'Google 急上昇の地域設定',
+    description:
+      'Google 急上昇トレンドモーダルで既定表示する地域（全国・47都道府県）と、地域別検索インタレストに表示する都道府県リストです。',
+  },
 ];
 
 /**

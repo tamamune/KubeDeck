@@ -481,7 +481,7 @@ function extractVideosFromInitialData(
   initialData: unknown,
   playlistId: string,
 ): PlaylistVideoItem[] {
-  const rendererKeys = ['playlistVideoRenderer', 'playlistPanelVideoRenderer'];
+  const rendererKeys = ['playlistVideoRenderer', 'playlistPanelVideoRenderer', 'videoRenderer'];
 
   let renderers: unknown[] = [];
   for (const key of rendererKeys) {
@@ -490,6 +490,27 @@ function extractVideosFromInitialData(
       renderers = found;
       break;
     }
+  }
+
+  // 汎用レンダラーが0件だった場合のみ lockupViewModel から動画項目を救出する
+  if (renderers.length === 0) {
+    const lockups = findObjectsByKey(initialData, 'lockupViewModel');
+    const rescued: JsonObject[] = [];
+    for (const rawLockup of lockups) {
+      if (!isObject(rawLockup)) continue;
+      const contentId = typeof rawLockup.contentId === 'string' ? rawLockup.contentId : '';
+      if (!/^[\w-]{11}$/.test(contentId)) continue;
+      const metaVm =
+        isObject(rawLockup.metadata) && isObject(rawLockup.metadata.lockupMetadataViewModel)
+          ? rawLockup.metadata.lockupMetadataViewModel
+          : null;
+      const titleText = metaVm ? readText(metaVm.title) : '';
+      rescued.push({
+        videoId: contentId,
+        title: { simpleText: titleText || contentId },
+      });
+    }
+    renderers = rescued;
   }
 
   const videos: PlaylistVideoItem[] = [];
@@ -586,10 +607,6 @@ export async function fetchPlaylistVideos(playlistId: string): Promise<PlaylistV
       if (initialData) {
         const items = extractVideosFromInitialData(initialData, normalizedId);
         if (items.length > 0) return items;
-        // 通常の自作再生リストで ytInitialData 解析が成功して0件なら本当に空なので即返す
-        if (!isOfficialChart) {
-          return [];
-        }
       }
     }
   } catch {
@@ -623,8 +640,9 @@ export async function fetchPlaylistVideos(playlistId: string): Promise<PlaylistV
     // 次のフォールバックへ
   }
 
-  // 3. 公式チャート等で /playlist が空の場合のみ /watch?list=... のパネル内動画から抽出
-  if (!isOfficialChart) {
+  // 3. /playlist や /browse で空だった場合は /watch?list=... のパネル内動画から抽出（LL/WL/公式チャート等）
+  const isSystemOrChart = isOfficialChart || normalizedId === 'LL' || normalizedId === 'WL';
+  if (!isSystemOrChart) {
     return [];
   }
   const watchRes = await fetch(`/watch?list=${encodeURIComponent(normalizedId)}`, {

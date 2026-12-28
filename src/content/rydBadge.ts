@@ -177,18 +177,38 @@ function getThumbElement(card: HTMLElement): HTMLElement | null {
 }
 
 /**
- * 指定サムネイル要素に低評価率バッジを描画（既存バッジは置換）する
+ * 指定サムネイル要素に低評価率バッジを描画（同一内容の場合は維持）する
  */
 function rydPaint(th: HTMLElement, id: string): void {
   const existing = th.querySelector<HTMLElement>(':scope > .dl');
-  if (existing) existing.remove();
 
-  if (!rydOn) return;
+  if (!rydOn) {
+    if (existing) existing.remove();
+    return;
+  }
   const cached = rydCache[id];
-  if (!cached) return;
+  if (!cached) {
+    if (existing) existing.remove();
+    return;
+  }
   const rate = cached[0];
-  if (rate < 0) return;
+  if (rate < 0) {
+    if (existing) existing.remove();
+    return;
+  }
 
+  const formatted = rate < 10 ? rate.toFixed(1) : String(Math.round(rate));
+  const isWarn = rate >= RYD_WARN;
+  const expectedText = isWarn ? `⚠ 👎 ${formatted}%` : `👎 ${formatted}%`;
+  if (
+    existing &&
+    existing.classList.contains('warn') === isWarn &&
+    existing.textContent === expectedText
+  ) {
+    return;
+  }
+
+  if (existing) existing.remove();
   th.insertAdjacentHTML('beforeend', rydHtml(rate));
 }
 
@@ -309,6 +329,14 @@ export function rydScan(): void {
 
     th.dataset.ryd = '1';
     th.dataset.rydVid = id;
+
+    // 有効期限内のキャッシュがある場合は IntersectionObserver を待たず即時描画する
+    const cached = rydCache[id];
+    if (cached && Date.now() - cached[1] < RYD_TTL) {
+      rydPaint(th, id);
+      return;
+    }
+
     io.observe(th);
   });
 }

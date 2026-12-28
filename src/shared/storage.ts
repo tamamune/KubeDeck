@@ -19,11 +19,13 @@ import {
   DEFAULT_NEXT_PART_DETECTOR_SETTINGS,
   DEFAULT_PLAYER_SETTINGS,
   DEFAULT_RESUME_WATCH_SETTINGS,
+  DEFAULT_GOOGLE_TRENDS_SETTINGS,
   DEFAULT_SETTINGS,
   DEFAULT_SUBSCRIPTION_FOLDERS,
   DEFAULT_TAG_COLLECTION,
   DEFAULT_WATCH_STATS_STORE,
   DigestQueuePreset,
+  GoogleTrendsSettings,
   DocumentPipSettings,
   ExtensionSettings,
   FeedFilterSettings,
@@ -1203,6 +1205,7 @@ export function mergeSettings(raw: unknown): ExtensionSettings {
   const aiFolderSuggest = mergeAiFolderSuggestSettings(obj.aiFolderSuggest);
   const smartFolders = mergeSmartFolders(obj.smartFolders);
   const musicPlayer = mergeMusicPlayerSettings(obj.musicPlayer);
+  const trends = mergeGoogleTrendsSettings(obj.trends);
 
   return {
     gridColumns,
@@ -1227,6 +1230,48 @@ export function mergeSettings(raw: unknown): ExtensionSettings {
     aiFolderSuggest,
     smartFolders,
     musicPlayer,
+    trends,
+  };
+}
+
+/**
+ * Google 急上昇の地域設定を正規化する
+ */
+function mergeGoogleTrendsSettings(raw: unknown): GoogleTrendsSettings {
+  const validGeoRe = /^(JP|JP-(0[1-9]|[1-3][0-9]|4[0-7]))$/;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      defaultGeo: DEFAULT_GOOGLE_TRENDS_SETTINGS.defaultGeo,
+      trackedRegions: [...DEFAULT_GOOGLE_TRENDS_SETTINGS.trackedRegions],
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  const defaultGeo =
+    typeof obj.defaultGeo === 'string' && validGeoRe.test(obj.defaultGeo)
+      ? obj.defaultGeo
+      : DEFAULT_GOOGLE_TRENDS_SETTINGS.defaultGeo;
+
+  const trackedRegions: string[] = [];
+  if (Array.isArray(obj.trackedRegions)) {
+    for (const r of obj.trackedRegions) {
+      if (
+        typeof r === 'string' &&
+        r !== 'JP' &&
+        validGeoRe.test(r) &&
+        !trackedRegions.includes(r)
+      ) {
+        trackedRegions.push(r);
+        if (trackedRegions.length >= 6) break;
+      }
+    }
+  }
+
+  return {
+    defaultGeo,
+    trackedRegions:
+      trackedRegions.length > 0
+        ? trackedRegions
+        : [...DEFAULT_GOOGLE_TRENDS_SETTINGS.trackedRegions],
   };
 }
 

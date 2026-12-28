@@ -158,7 +158,7 @@ function applyAll(): void {
   applyDigestQueuePlaybackMonitor();
   initLiveReminderListener();
   applyMusicDock(activeSettings, updateSettings);
-  applyGoogleTrendsMenu();
+  applyGoogleTrendsMenu(activeSettings, updateSettings);
   applyMobilePivotBar(activeSettings, updateSettings);
   applyMobileYouPageSettings();
   applyRandomTagSearch(activeSettings);

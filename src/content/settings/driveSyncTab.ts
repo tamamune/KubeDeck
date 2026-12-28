@@ -84,10 +84,46 @@ export function buildDriveSyncTab(deps: DriveSyncTabDeps): HTMLElement {
     statusCard.appendChild(el('div', 'ytc-modal-notice is-error', state.lastError));
   }
 
+  const remoteTs = state.remoteUpdatedAt;
+  const localTs = state.localUpdatedAt;
+  let newerSide: 'remote' | 'local' | 'same' | 'none' = 'none';
+  if (remoteTs !== null && localTs > 0) {
+    const diff = remoteTs - localTs;
+    if (Math.abs(diff) < 60_000) {
+      newerSide = 'same';
+    } else {
+      newerSide = diff > 0 ? 'remote' : 'local';
+    }
+  } else if (remoteTs === null && localTs > 0) {
+    newerSide = 'local';
+  } else if (remoteTs !== null && localTs <= 0) {
+    newerSide = 'remote';
+  }
+
   const tsGrid = el('div', 'ytc-modal-ts-grid');
-  const addTsBox = (label: string, ts: number | null, btnLabel: string, onClick: () => void) => {
-    const box = el('div', 'ytc-modal-ts-box');
-    box.append(el('div', 'ytc-modal-ts-label', label), el('div', 'ytc-modal-ts-value', formatDateTime(ts)));
+  const addTsBox = (
+    label: string,
+    ts: number | null,
+    side: 'remote' | 'local',
+    btnLabel: string,
+    onClick: () => void,
+  ) => {
+    const isNewer = newerSide === side;
+    const isOlder = (newerSide === 'remote' || newerSide === 'local') && !isNewer;
+    const isSame = newerSide === 'same';
+
+    const box = el('div', `ytc-modal-ts-box${isNewer ? ' is-newer' : ''}`);
+    const head = el('div', 'ytc-modal-ts-head');
+    head.appendChild(el('div', 'ytc-modal-ts-label', label));
+    if (isNewer) {
+      head.appendChild(el('span', 'ytc-modal-ts-badge is-newer', '最新'));
+    } else if (isOlder) {
+      head.appendChild(el('span', 'ytc-modal-ts-badge is-older', '古い'));
+    } else if (isSame) {
+      head.appendChild(el('span', 'ytc-modal-ts-badge is-same', '同じ'));
+    }
+
+    box.append(head, el('div', 'ytc-modal-ts-value', formatDateTime(ts)));
     const btn = el('button', 'ytc-modal-btn', btnLabel);
     btn.type = 'button';
     btn.disabled = busy;
@@ -95,20 +131,27 @@ export function buildDriveSyncTab(deps: DriveSyncTabDeps): HTMLElement {
     box.appendChild(btn);
     tsGrid.appendChild(box);
   };
-  addTsBox('Google Drive 最終更新', state.remoteUpdatedAt, 'Drive から復元', () => {
+  addTsBox('Google Drive 最終更新', remoteTs, 'remote', 'Drive から復元', () => {
     void deps.onRunAction({ type: 'KUBEDECK_SYNC_PULL' }, 'Google Drive から設定を復元しました。');
   });
-  addTsBox('ローカル最終更新', state.localUpdatedAt, 'Drive に保存', () => {
+  addTsBox('ローカル最終更新', localTs, 'local', 'Drive に保存', () => {
     void deps.onRunAction({ type: 'KUBEDECK_SYNC_PUSH' }, 'ローカル設定を Google Drive に保存しました。');
   });
   statusCard.appendChild(tsGrid);
 
-  if (hasConflict && state.remoteUpdatedAt !== null) {
+  if (remoteTs !== null && (newerSide === 'local' || newerSide === 'remote')) {
+    const absDiff = formatTimestampDiff(Math.abs(remoteTs - localTs));
+    const guideText =
+      newerSide === 'local'
+        ? `ローカルの方が ${absDiff} 新しいです（「Drive に保存」で Google Drive へ反映できます）。`
+        : `Google Drive の方が ${absDiff} 新しいです（「Drive から復元」でローカルへ反映できます）。`;
+    statusCard.appendChild(el('p', 'ytc-modal-card-desc', guideText));
+  } else if (hasConflict && remoteTs !== null) {
     statusCard.appendChild(
       el(
         'p',
         'ytc-modal-card-desc',
-        `更新日時の差: ${formatTimestampDiff(state.remoteUpdatedAt - state.localUpdatedAt)}。上のボタンでどちらを優先するか選択してください。`,
+        `更新日時の差: ${formatTimestampDiff(remoteTs - localTs)}。上のボタンでどちらを優先するか選択してください。`,
       ),
     );
   }

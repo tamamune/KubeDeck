@@ -32,7 +32,7 @@ import {
   fetchTrendingScrapeRanking,
   getYtApiQuota,
 } from './trendingRankingService';
-import { fetchGoogleTrends } from './trendsService';
+import { fetchGoogleTrends, fetchRegionalInterest, fetchTrendNews } from './trendsService';
 import {
   translateTextToJapanese,
   TranslateTextRequest,
@@ -406,17 +406,50 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
     return true;
   }
 
-  // Google 急上昇ワード（日本）取得リクエスト
+  // Google 急上昇ワード（日本・都道府県別）取得リクエスト
   if (type === 'KUBEDECK_TRENDS_FETCH') {
-    const req = message as { hours?: number; forceRefresh?: boolean };
+    const req = message as { hours?: number; forceRefresh?: boolean; geo?: string };
     const hours = typeof req.hours === 'number' ? req.hours : 24;
     const forceRefresh = Boolean(req.forceRefresh);
-    void fetchGoogleTrends(hours, forceRefresh)
+    const geo = typeof req.geo === 'string' ? req.geo : 'JP';
+    void fetchGoogleTrends(hours, forceRefresh, geo)
       .then((items) => sendResponse({ ok: true, items }))
       .catch((err: unknown) => {
         sendResponse({
           ok: false,
           error: err instanceof Error ? err.message : 'Google 急上昇ワードの取得に失敗しました。',
+        });
+      });
+    return true;
+  }
+
+  // Google 急上昇 地域別検索インタレスト取得リクエスト
+  if (type === 'KUBEDECK_TRENDS_REGIONS_FETCH') {
+    const req = message as { hours?: number; forceRefresh?: boolean; geos?: string[] };
+    const hours = typeof req.hours === 'number' ? req.hours : 24;
+    const forceRefresh = Boolean(req.forceRefresh);
+    const geos = Array.isArray(req.geos) ? req.geos : undefined;
+    void fetchRegionalInterest(hours, forceRefresh, geos)
+      .then((regions) => sendResponse({ ok: true, regions }))
+      .catch((err: unknown) => {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : '地域別データの取得に失敗しました。',
+        });
+      });
+    return true;
+  }
+
+  // Google 急上昇 キーワード別ニュース・サムネイル補完リクエスト
+  if (type === 'KUBEDECK_TRENDS_NEWS_FETCH') {
+    const req = message as { query?: string };
+    const query = typeof req.query === 'string' ? req.query : '';
+    void fetchTrendNews(query)
+      .then((result) => sendResponse({ ok: true, ...result }))
+      .catch((err: unknown) => {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : 'ニュースの取得に失敗しました。',
         });
       });
     return true;

@@ -368,6 +368,45 @@ ytd-browse[page-subtype="home"] ytd-feed-filter-chip-bar-renderer #chips-wrapper
   transform: rotate(180deg);
 }
 
+.ytc-smart-clear-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--ytc-border, rgba(0, 0, 0, 0.14));
+  background: var(--ytc-bg-subtle, rgba(0, 0, 0, 0.05));
+  color: var(--ytc-text-primary, #0f0f0f);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.ytc-smart-clear-btn:hover:not(:disabled) {
+  background: var(--ytc-bg-hover, rgba(0, 0, 0, 0.1));
+}
+
+.ytc-smart-clear-btn.is-active {
+  background: var(--ytc-accent-bg, rgba(6, 95, 212, 0.1));
+  border-color: var(--ytc-accent, #065fd4);
+  color: var(--ytc-accent, #065fd4);
+}
+
+.ytc-smart-clear-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ytc-smart-clear-btn:focus-visible {
+  outline: 2px solid var(--ytc-accent, #065fd4);
+  outline-offset: 2px;
+}
+
 /* スマートフォルダ ドロップダウンメニュー（HTML Popover API + CSS Anchor Positioning） */
 #ytc-smart-folder-popover {
   position: fixed;
@@ -939,7 +978,8 @@ html[dark] .ytc-tool-select option {
   color: #f1f1f1;
 }
 
-.ytc-tool-filter-btn {
+.ytc-tool-filter-btn,
+.ytc-tool-reload-btn {
   appearance: none;
   height: 24px;
   padding: 0 10px;
@@ -955,7 +995,8 @@ html[dark] .ytc-tool-select option {
   transition: background 0.15s ease, color 0.15s ease;
 }
 
-.ytc-tool-filter-btn:hover {
+.ytc-tool-filter-btn:hover,
+.ytc-tool-reload-btn:hover {
   background: rgba(128, 128, 128, 0.18);
 }
 

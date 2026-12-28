@@ -52,7 +52,7 @@
 - `src/content/randomTagSearch.ts`：検索ボックスのサジェスト先頭欄へ「タグ検索（1個／2個／3個）」ランダム検索ボタンを表示するモジュール（2個以上は `|` でOR検索）
 - `src/content/descriptionTranslator.ts`：説明欄テキストの日本語翻訳判定および Background 経由での翻訳取得・キャッシュ／重複リクエスト抑止モジュール
 - `src/content/musicDock.tsx`：ミュージックプレイヤーのマウント制御（モバイルは全画面、デスクトップは下部ミニプレイヤー＋左サイドバー「ミュージック」ボタン）
-- `src/content/mobilePivotBar.ts`：`m.youtube.com` 専用カスタム下部ナビゲーションバー（ホーム／ショート／再生リスト／ミュージック／マイページ）
+- `src/content/mobilePivotBar.ts`：`m.youtube.com` 専用カスタム下部ナビゲーションバー（閉じた状態：ホーム／ショート／再生リスト／ミュージック／開閉ボタン、展開時上段：マイページ／KubeDeckの設定）
 - `src/content/mobileYouPageSettings.ts`：`m.youtube.com` マイページ（`/feed/you`）のユーザー名横に KubeDeck 設定ボタンを追加するモジュール
 - `src/content/googleTrendsView.ts`：デスクトップ版左サイドバー「急上昇」ボタン＆時間／ジャンル切替・サムネ付きニュース表示モーダル
 - `src/content/musicTrendingAuto.ts`：再生リスト「音楽」向け YouTube 急上昇音楽の1日1回自動追加・30日後自動削除・ピン留め・残り日数表示ロジック
@@ -112,6 +112,7 @@
 - `src/shared/presetFolderChannels.ts`：CSV 分類結果から自動生成されたプリセットフォルダ別のチャンネル割り当てデータ
 - `src/shared/musicPlayerTypes.ts`：Android 対応ミュージックプレイヤーの共通型定義・デフォルト値・正規化関数
 - `src/shared/taTypes.ts`：音楽の自動登録（`tf-ta-set` / `tf-ta-led` / `tf-ta-key` / `tf-trdc-*`）の型・既定値・正規化関数
+- `src/shared/trendMeta.ts`：Google 急上昇ワードの本家準拠カテゴリ定義・自動分類・5段階温度感（熱い〜冷たい）算出ヘルパー
 
 ## `src/music/`（Android / PWA 対応ミュージックプレイヤー）
 - `src/music/index.html`：PWA エントリ HTML（モバイル viewport・manifest 参照）

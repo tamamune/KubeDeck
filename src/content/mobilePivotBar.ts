@@ -1,8 +1,9 @@
 import type { ExtensionSettings } from '../shared/types';
+import { openSettingsModal } from './settingsModal';
 
 const PIVOT_BAR_ID = 'ytc-mobile-pivot-bar';
 
-type PivotTabKey = 'home' | 'shorts' | 'playlists' | 'music' | 'you';
+type PivotTabKey = 'home' | 'shorts' | 'playlists' | 'music' | 'you' | 'settings';
 
 interface PivotTabDef {
   key: PivotTabKey;
@@ -11,7 +12,8 @@ interface PivotTabDef {
   iconSvg: string;
 }
 
-const PIVOT_TABS: PivotTabDef[] = [
+/** 下段に常時表示するメインタブ */
+const MAIN_TABS: PivotTabDef[] = [
   {
     key: 'home',
     label: 'ホーム',
@@ -39,6 +41,10 @@ const PIVOT_TABS: PivotTabDef[] = [
     iconSvg:
       '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M12 3a9 9 0 0 1 6.3 2.6"/></svg>',
   },
+];
+
+/** 開いた状態の上段に表示するサブメニュー */
+const DRAWER_TABS: PivotTabDef[] = [
   {
     key: 'you',
     label: 'マイページ',
@@ -46,11 +52,22 @@ const PIVOT_TABS: PivotTabDef[] = [
     iconSvg:
       '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>',
   },
+  {
+    key: 'settings',
+    label: 'KubeDeckの設定',
+    iconSvg:
+      '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+  },
 ];
+
+const TOGGLE_PLUS_SVG =
+  '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
 
 let latestSettings: ExtensionSettings | null = null;
 let latestUpdateSettings: ((patch: Partial<ExtensionSettings>) => void) | null = null;
 let themeObserverBound = false;
+let outsideClickBound = false;
+let menuExpanded = false;
 
 /**
  * RGB / RGBA / #rgb / #rrggbb 文字列から相対輝度 (0〜255) を計算する（透明色は null）
@@ -213,9 +230,57 @@ function resolveActiveTab(dockOpen: boolean): PivotTabKey {
 }
 
 /**
+ * 展開パネルの開閉状態を DOM に同期する
+ */
+function setMenuExpanded(bar: HTMLElement | null, expanded: boolean): void {
+  menuExpanded = expanded;
+  if (!bar) return;
+
+  bar.classList.toggle('is-expanded', menuExpanded);
+
+  const drawer = bar.querySelector<HTMLElement>('.ytc-mpb-drawer');
+  if (drawer) {
+    drawer.setAttribute('aria-hidden', String(!menuExpanded));
+  }
+
+  const toggleBtn = bar.querySelector<HTMLButtonElement>('.ytc-mpb-toggle-btn');
+  if (toggleBtn) {
+    const labelText = menuExpanded ? '閉じる' : 'メニュー';
+    toggleBtn.setAttribute('aria-expanded', String(menuExpanded));
+    toggleBtn.setAttribute('aria-label', labelText);
+    const labelEl = toggleBtn.querySelector<HTMLElement>('.ytc-mpb-label');
+    if (labelEl) labelEl.textContent = labelText;
+  }
+}
+
+/**
+ * タブボタン要素を生成する
+ */
+function createTabButton(tab: PivotTabDef, bar: HTMLElement): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'ytc-mpb-btn';
+  btn.dataset.tabKey = tab.key;
+  btn.setAttribute('aria-label', tab.label);
+  btn.innerHTML = `<span class="ytc-mpb-icon">${tab.iconSvg}</span><span class="ytc-mpb-label">${tab.label}</span>`;
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenuExpanded(bar, false);
+    handleTabClick(tab);
+  });
+  return btn;
+}
+
+/**
  * タブクリック時の遷移・開閉処理
  */
 function handleTabClick(tab: PivotTabDef): void {
+  if (tab.key === 'settings') {
+    openSettingsModal('general');
+    return;
+  }
+
   const settings = latestSettings;
   const updateSettings = latestUpdateSettings;
   if (!settings || !updateSettings) return;
@@ -245,8 +310,30 @@ function handleTabClick(tab: PivotTabDef): void {
 }
 
 /**
+ * バー外タップで展開パネルを自動的に閉じるリスナーを登録する
+ */
+function ensureOutsideClickListener(): void {
+  if (outsideClickBound) return;
+  outsideClickBound = true;
+
+  document.addEventListener('click', (e) => {
+    if (!menuExpanded) return;
+    const bar = document.getElementById(PIVOT_BAR_ID);
+    if (!bar) {
+      menuExpanded = false;
+      return;
+    }
+    const target = e.target as Node | null;
+    if (target && !bar.contains(target)) {
+      setMenuExpanded(bar, false);
+    }
+  });
+}
+
+/**
  * m.youtube.com 専用カスタム下部バーを適用する
- * 並び順：ホーム / ショート / 再生リスト / ミュージック / マイページ
+ * 閉じた状態：ホーム / ショート / 再生リスト / ミュージック / メニュー開閉ボタン
+ * 開いた状態（上段）：マイページ / KubeDeckの設定
  */
 export function applyMobilePivotBar(
   settings: ExtensionSettings,
@@ -254,6 +341,7 @@ export function applyMobilePivotBar(
 ): void {
   const isMobileHost = window.location.hostname === 'm.youtube.com';
   if (!isMobileHost) {
+    menuExpanded = false;
     delete document.documentElement.dataset.ytcMobilePivotBar;
     const existing = document.getElementById(PIVOT_BAR_ID);
     if (existing) existing.remove();
@@ -265,6 +353,7 @@ export function applyMobilePivotBar(
   document.documentElement.dataset.ytcMobilePivotBar = 'true';
   syncYouTubeThemeDataset();
   ensureThemeObserver();
+  ensureOutsideClickListener();
 
   let bar = document.getElementById(PIVOT_BAR_ID);
   if (!bar) {
@@ -272,26 +361,51 @@ export function applyMobilePivotBar(
     bar.id = PIVOT_BAR_ID;
     bar.setAttribute('aria-label', 'KubeDeck モバイルナビゲーション');
 
-    for (const tab of PIVOT_TABS) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'ytc-mpb-btn';
-      btn.dataset.tabKey = tab.key;
-      btn.setAttribute('aria-label', tab.label);
-      btn.innerHTML = `<span class="ytc-mpb-icon">${tab.iconSvg}</span><span class="ytc-mpb-label">${tab.label}</span>`;
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        handleTabClick(tab);
-      });
-      bar.appendChild(btn);
+    // 上段：開閉式サブメニュー（マイページ / KubeDeckの設定）
+    const drawer = document.createElement('div');
+    drawer.className = 'ytc-mpb-drawer';
+    drawer.setAttribute('aria-hidden', 'true');
+
+    const drawerClip = document.createElement('div');
+    drawerClip.className = 'ytc-mpb-drawer-clip';
+
+    const drawerInner = document.createElement('div');
+    drawerInner.className = 'ytc-mpb-drawer-inner';
+    for (const tab of DRAWER_TABS) {
+      drawerInner.appendChild(createTabButton(tab, bar));
+    }
+    drawerClip.appendChild(drawerInner);
+    drawer.appendChild(drawerClip);
+
+    // 下段：常時表示メイン行（ホーム / ショート / 再生リスト / ミュージック / 開閉ボタン）
+    const mainRow = document.createElement('div');
+    mainRow.className = 'ytc-mpb-main-row';
+    for (const tab of MAIN_TABS) {
+      mainRow.appendChild(createTabButton(tab, bar));
     }
 
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'ytc-mpb-btn ytc-mpb-toggle-btn';
+    toggleBtn.setAttribute('aria-expanded', 'false');
+    toggleBtn.setAttribute('aria-label', 'メニュー');
+    toggleBtn.innerHTML = `<span class="ytc-mpb-icon ytc-mpb-toggle-icon">${TOGGLE_PLUS_SVG}</span><span class="ytc-mpb-label">メニュー</span>`;
+    toggleBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setMenuExpanded(bar, !menuExpanded);
+    });
+    mainRow.appendChild(toggleBtn);
+
+    bar.append(drawer, mainRow);
     document.body.appendChild(bar);
   }
 
+  setMenuExpanded(bar, menuExpanded);
+
   const activeKey = resolveActiveTab(settings.musicPlayer.dockOpen);
   for (const btn of Array.from(bar.querySelectorAll<HTMLButtonElement>('.ytc-mpb-btn'))) {
+    if (btn.classList.contains('ytc-mpb-toggle-btn')) continue;
     btn.classList.toggle('is-active', btn.dataset.tabKey === activeKey);
   }
 }

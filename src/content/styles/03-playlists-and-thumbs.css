@@ -1047,7 +1047,7 @@ yt-thumbnail-view-model:has(> .ytc-quick-pl-btn) {
   position: absolute;
   left: 6px;
   bottom: 6px;
-  z-index: 2100;
+  z-index: 20;
   width: 28px;
   height: 28px;
   padding: 0;

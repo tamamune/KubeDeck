@@ -641,7 +641,22 @@ export interface ExtensionSettings {
   smartFolders: SmartFolderDefinition[];
   /** Android対応ミュージックプレイヤー設定 */
   musicPlayer: MusicPlayerSettings;
+  /** Google 急上昇ワードの地域設定 */
+  trends: GoogleTrendsSettings;
 }
+
+/** Google 急上昇ワードの地域設定 */
+export interface GoogleTrendsSettings {
+  /** モーダルを開いたときのデフォルト地域コード（'JP' または 'JP-01'〜'JP-47'） */
+  defaultGeo: string;
+  /** 右カラム「地域別 検索インタレスト」に表示する都道府県コード一覧（最大6件） */
+  trackedRegions: string[];
+}
+
+export const DEFAULT_GOOGLE_TRENDS_SETTINGS: GoogleTrendsSettings = {
+  defaultGeo: 'JP',
+  trackedRegions: ['JP-13', 'JP-27', 'JP-14', 'JP-23', 'JP-40'],
+};
 
 /**
  * 初期設定値
@@ -701,5 +716,9 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
       pinnedVideoIds: [],
       addedAtMap: {},
     },
+  },
+  trends: {
+    ...DEFAULT_GOOGLE_TRENDS_SETTINGS,
+    trackedRegions: [...DEFAULT_GOOGLE_TRENDS_SETTINGS.trackedRegions],
   },
 };

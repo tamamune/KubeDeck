@@ -279,7 +279,7 @@ export function useDesktopAudioPlayer({
           detail: {
             videoId,
             title: currentTrackRef.current?.title || '',
-            autoplay: true,
+            autoplay: wantAutoPlayRef.current,
             playbackRate: playbackRateRef.current,
             thumbnailMode: 'cd',
             forceSameOriginWatch: true,
@@ -364,7 +364,9 @@ export function useDesktopAudioPlayer({
         const code = Number(payload.info);
         const vid = lastVideoIdRef.current;
         if (EMBED_RESTRICTED_CODES.has(code) && vid) {
-          switchToFallback(vid);
+          if (wantAutoPlayRef.current) {
+            switchToFallback(vid);
+          }
           return;
         }
         setIsPlaying(false);
@@ -433,7 +435,9 @@ export function useDesktopAudioPlayer({
         return;
       }
       if (hasEmbedErrorUi()) {
-        switchToFallback(lastVideoIdRef.current);
+        if (wantAutoPlayRef.current) {
+          switchToFallback(lastVideoIdRef.current);
+        }
         return;
       }
       const video = getEmbedVideo();
@@ -493,6 +497,88 @@ export function useDesktopAudioPlayer({
     };
   }, [notifyTrackEnded]);
 
+  /**
+   * 隠し /embed iframe を生成してホストへマウントする
+   */
+  const mountEmbedIframe = useCallback(
+    (videoId: string, autoplay: boolean) => {
+      const params = new URLSearchParams({
+        enablejsapi: '1',
+        playsinline: '1',
+        rel: '0',
+        autoplay: autoplay ? '1' : '0',
+        origin: window.location.origin,
+      });
+      const embedUrl = `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
+
+      const host = ensureEmbedHost();
+      isEmbedReadyRef.current = false;
+      const iframe = document.createElement('iframe');
+      iframe.src = embedUrl;
+      iframe.allow = 'autoplay; encrypted-media; picture-in-picture';
+      iframe.allowFullscreen = false;
+      iframe.style.width = '100%';
+      iframe.style.height = '100%';
+      iframe.style.border = '0';
+      iframe.title = 'KubeDeck Desktop Music Player';
+      iframe.addEventListener('load', () => {
+        isEmbedReadyRef.current = true;
+        sendEmbedListening();
+        window.setTimeout(() => sendEmbedListening(), 300);
+        window.setTimeout(() => {
+          sendEmbedListening();
+          sendEmbedCommand('setPlaybackRate', [playbackRateRef.current]);
+          if (!wantAutoPlayRef.current && engineModeRef.current === 'embed') {
+            sendEmbedCommand('pauseVideo');
+            try {
+              getEmbedPlayerApi()?.pauseVideo?.();
+              getEmbedVideo()?.pause();
+            } catch {
+              // 無視
+            }
+            return;
+          }
+          if (wantAutoPlayRef.current && engineModeRef.current === 'embed') {
+            if (hasEmbedErrorUi()) {
+              switchToFallback(lastVideoIdRef.current);
+              return;
+            }
+            sendEmbedCommand('unMute');
+            sendEmbedCommand('playVideo');
+            try {
+              const api = getEmbedPlayerApi();
+              api?.unMute?.();
+              api?.setVolume?.(100);
+              api?.playVideo?.();
+              const video = getEmbedVideo();
+              if (video) {
+                video.muted = false;
+                void video.play().catch(() => undefined);
+              }
+            } catch {
+              // 無視
+            }
+          }
+        }, 800);
+      });
+      host.replaceChildren();
+      host.appendChild(iframe);
+      embedIframeRef.current = iframe;
+      if (autoplay) {
+        startEmbedWatchdog(videoId);
+      }
+    },
+    [
+      getEmbedPlayerApi,
+      getEmbedVideo,
+      hasEmbedErrorUi,
+      sendEmbedCommand,
+      sendEmbedListening,
+      startEmbedWatchdog,
+      switchToFallback,
+    ],
+  );
+
   // 曲が切り替わったらフォールバックを停止し、プライマリ（/embed iframe）で再生を開始する
   useEffect(() => {
     const nextId = currentTrack?.videoId || '';
@@ -531,7 +617,7 @@ export function useDesktopAudioPlayer({
     setCurrentTime(0);
     setDuration(0);
 
-    const shouldAutoPlay = !isFirstLoadRef.current || autoPlayOnTrackChange;
+    const shouldAutoPlay = autoPlayOnTrackChange;
     isFirstLoadRef.current = false;
     wantAutoPlayRef.current = shouldAutoPlay;
 
@@ -546,53 +632,14 @@ export function useDesktopAudioPlayer({
       return `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
     };
 
-    const host = ensureEmbedHost();
-    if (!embedIframeRef.current || !embedIframeRef.current.isConnected) {
+    // リロード直後の初回待機状態では隠し iframe を生成せず、手動再生まで待機する
+    if (!shouldAutoPlay && (!embedIframeRef.current || !embedIframeRef.current.isConnected)) {
       isEmbedReadyRef.current = false;
-      const iframe = document.createElement('iframe');
-      iframe.src = buildEmbedUrl(nextId, shouldAutoPlay);
-      iframe.allow = 'autoplay; encrypted-media; picture-in-picture';
-      iframe.allowFullscreen = false;
-      iframe.style.width = '100%';
-      iframe.style.height = '100%';
-      iframe.style.border = '0';
-      iframe.title = 'KubeDeck Desktop Music Player';
-      iframe.addEventListener('load', () => {
-        isEmbedReadyRef.current = true;
-        sendEmbedListening();
-        window.setTimeout(() => sendEmbedListening(), 300);
-        window.setTimeout(() => {
-          sendEmbedListening();
-          sendEmbedCommand('setPlaybackRate', [playbackRateRef.current]);
-          if (wantAutoPlayRef.current && engineModeRef.current === 'embed') {
-            if (hasEmbedErrorUi()) {
-              switchToFallback(lastVideoIdRef.current);
-              return;
-            }
-            sendEmbedCommand('unMute');
-            sendEmbedCommand('playVideo');
-            try {
-              const api = getEmbedPlayerApi();
-              api?.unMute?.();
-              api?.setVolume?.(100);
-              api?.playVideo?.();
-              const video = getEmbedVideo();
-              if (video) {
-                video.muted = false;
-                void video.play().catch(() => undefined);
-              }
-            } catch {
-              // 無視
-            }
-          }
-        }, 800);
-      });
-      host.replaceChildren();
-      host.appendChild(iframe);
-      embedIframeRef.current = iframe;
-      if (shouldAutoPlay) {
-        startEmbedWatchdog(nextId);
-      }
+      return;
+    }
+
+    if (!embedIframeRef.current || !embedIframeRef.current.isConnected) {
+      mountEmbedIframe(nextId, shouldAutoPlay);
       return;
     }
 
@@ -614,13 +661,9 @@ export function useDesktopAudioPlayer({
     clearEmbedWatchdog,
     currentTrack?.videoId,
     dispatchFallbackCmd,
-    getEmbedPlayerApi,
-    getEmbedVideo,
-    hasEmbedErrorUi,
+    mountEmbedIframe,
     sendEmbedCommand,
-    sendEmbedListening,
     startEmbedWatchdog,
-    switchToFallback,
   ]);
 
   // 再生速度の反映
@@ -654,6 +697,13 @@ export function useDesktopAudioPlayer({
     const vid = lastVideoIdRef.current;
     if (engineModeRef.current === 'fallback') {
       dispatchFallbackCmd('play');
+      return;
+    }
+
+    // 初回待機状態で iframe 未生成の場合は、ここで初めてマウントして再生を開始する
+    if (vid && (!embedIframeRef.current || !embedIframeRef.current.isConnected)) {
+      embedPlaybackConfirmedRef.current = false;
+      mountEmbedIframe(vid, true);
       return;
     }
 
@@ -695,6 +745,7 @@ export function useDesktopAudioPlayer({
     getEmbedPlayerApi,
     getEmbedVideo,
     hasEmbedErrorUi,
+    mountEmbedIframe,
     sendEmbedCommand,
     startEmbedWatchdog,
     switchToFallback,
